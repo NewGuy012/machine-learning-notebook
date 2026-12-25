@@ -16,6 +16,7 @@ app = marimo.App(width="medium", app_title="02 · Unsupervised Learning")
 
 with app.setup:
     import functools
+    from typing import Literal
 
     import marimo as mo
     import numpy as np
@@ -136,11 +137,11 @@ def fit_pca_nmf(n_comp: int):
 @functools.lru_cache(maxsize=10)
 def fit_tsne_and_pca(perplexity: int):
     X, y = get_digits_subset()
-    Xs = StandardScaler().fit_transform(X)
-    X_pca = PCA(n_components=2, random_state=42).fit_transform(Xs)
+    # Digits pixels already share a [0, 1] intensity scale; per-pixel z-scoring amplifies border noise.
+    X_pca = PCA(n_components=2, random_state=42).fit_transform(X)
     X_tsne = TSNE(
         n_components=2, perplexity=float(perplexity), init="pca", random_state=42
-    ).fit_transform(Xs)
+    ).fit_transform(X)
     return X_pca, X_tsne, y
 
 
@@ -183,6 +184,31 @@ def compute_dendrogram(dataset: str, link: str):
     return Z, dendrogram(Z, truncate_mode="lastp", p=20, no_plot=True)
 
 
+@app.function
+def dbscan_callout_spec(
+    n_clusters: int, noise_pct: float
+) -> tuple[Literal["warn", "success"], str]:
+    if noise_pct > 0.45:
+        return (
+            "warn",
+            "**Too Much Noise (`eps` too small or `min_samples` too high):** Most points lack enough neighbors inside radius `eps`. Increase `eps` or reduce `min_samples`.",
+        )
+    if n_clusters == 0:
+        return (
+            "warn",
+            "**No Clusters Found:** Every point was labeled noise (`-1`). Increase `eps` or lower `min_samples`.",
+        )
+    if n_clusters == 1:
+        return (
+            "warn",
+            "**Clusters Merged (`eps` too large):** All non-noise points collapsed into a single cluster because `eps` bridges the gaps between groups. Lower `eps` (try `0.25–0.45`) to separate them cleanly.",
+        )
+    return (
+        "success",
+        "Notice how DBSCAN finds arbitrary curved shapes automatically **without specifying `k` in advance**—and cleanly flags stray outliers as `Noise (-1)`.",
+    )
+
+
 @app.cell
 def _():
     mo.md("""
@@ -191,7 +217,7 @@ def _():
     Unsupervised learning discovers hidden structure in **unlabeled data** $X$—either by learning compact representations (**Transformations / Dimensionality Reduction**) or grouping similar points (**Clustering**).
 
     ### What You'll Explore
-    1. **Lab 1 — PCA Deep Dive (Breast Cancer):** Interactive 2D/3D projections, explained variance scree plot, feature loadings heatmap, and why scaling transforms PCA.
+    1. **Lab 1 — PCA Deep Dive (Breast Cancer):** Interactive 2D/3D projections, explained variance scree plot, component weights heatmap, and why scaling transforms PCA.
     2. **Lab 2 — NMF & t-SNE Showdown (Handwritten Digits):** Parts-based non-negative features (`NMF`) vs. global linear components (`PCA`) vs. nonlinear local manifolds (`t-SNE`).
     3. **Lab 3 — DBSCAN Density Clustering Playground:** Interactive `eps` and `min_samples` controls distinguishing **Core**, **Border**, and **Noise** points.
     4. **Lab 4 — Clustering Showdown (`k-Means` vs. `Agglomerative` vs. `DBSCAN`):** Elbow/silhouette curves, hierarchical dendrograms, and non-convex failure modes.
@@ -227,7 +253,7 @@ def _():
         mo.vstack(
             [
                 mo.md(
-                    "**PCA Controls** — Inspect variance concentration, class separation, and feature loadings"
+                    "**PCA Controls** — Inspect variance concentration, class separation, and component weights"
                 ),
                 mo.hstack([pca_scale, pca_dim, pca_n_scree], justify="start", wrap=True, gap=1.2),
             ]
@@ -303,7 +329,7 @@ def _(pca_dim, pca_n_scree, pca_scale):
         column_widths=[0.46, 0.54],
         subplot_titles=[
             f"Explained Variance (Top {_n_scree} PCs)",
-            "Top-10 Feature Loadings on PC1–PC3",
+            "Top-10 Component Weights (components_) on PC1–PC3",
         ],
         horizontal_spacing=0.18,
     )
@@ -326,22 +352,22 @@ def _(pca_dim, pca_n_scree, pca_scale):
     )
     _diag_fig.add_hline(y=80, line_dash="dot", line_color="#059669", row=1, col=1)
 
-    _loadings = _pca_full.components_[:3]
-    _top_feat_idx = np.argsort(np.max(np.abs(_loadings[:2]), axis=0))[-10:]
+    _weights = _pca_full.components_[:3]
+    _top_feat_idx = np.argsort(np.max(np.abs(_weights), axis=0))[-10:]
     _diag_fig.add_trace(
         go.Heatmap(
-            z=_loadings[:, _top_feat_idx].T,
+            z=_weights[:, _top_feat_idx].T,
             x=["PC1", "PC2", "PC3"],
             y=[_cancer.feature_names[i] for i in _top_feat_idx],
             colorscale="RdBu_r",
             zmid=0,
-            colorbar={"title": "Loading", "x": 1.02},
+            colorbar={"title": "Weight", "x": 1.02},
         ),
         row=1,
         col=2,
     )
     _diag_fig.update_yaxes(title_text="Variance Explained (%)", range=[0, 105], row=1, col=1)
-    style_fig(_diag_fig, "Scree Plot & Feature Loadings Interpretation", height=420)
+    style_fig(_diag_fig, "Scree Plot & Principal Component Weights (Unit Eigenvectors)", height=420)
 
     _n_proj = 3 if _is_3d else 2
     _stats = mo.hstack(
@@ -366,14 +392,14 @@ def _(pca_dim, pca_n_scree, pca_scale):
     if not pca_scale.value:
         _note = mo.callout(
             mo.md(
-                "**Unscaled Variance Trap:** Without `StandardScaler`, PC1 captures nearly all variance solely because `worst area` and `mean area` span thousands while smoothness/compactness sit below `1.0`. Look at the Loadings heatmap on the right—only area features are bright!"
+                "**Unscaled Variance Trap:** Without `StandardScaler`, PC1 captures nearly all variance solely because `worst area` and `mean area` span thousands while smoothness/compactness sit below `1.0`. Look at the Weights heatmap on the right—only area features are bright!"
             ),
             kind="warn",
         )
     else:
         _note = mo.callout(
             mo.md(
-                "**Standardized PCA:** Every feature contributes equally on z-score scale. Notice PC1 combines overall tumor size/concavity features while PC2 contrasts texture/fractal dimensions—cleanly separating malignant and benign clusters in just 2 dimensions."
+                "**Standardized PCA:** Every feature contributes equally on z-score scale. Notice PC1 combines tumor size & concavity features while PC2 contrasts **fractal dimension & compactness** (positive) against **tumor size** (`radius`/`perimeter`/`area`, negative)—cleanly separating malignant and benign clusters in just 2 dimensions. *(Note: `pca.components_` shows unit eigenvector weights; statistical loadings scale these by $\\sqrt{\\lambda_k}$.)*"
             ),
             kind="success",
         )
@@ -525,10 +551,11 @@ def _(nmf_n_comp, nmf_sample_idx, tsne_perplexity):
 
     _caveat = mo.accordion(
         {
-            "Check Your Intuition: Should you use t-SNE embeddings as input to a classifier or interpret cluster sizes literally?": mo.md(
-                "**No!** `t-SNE` has two crucial caveats:\n"
-                "1. **No `.transform()` for new data:** Standard `t-SNE` is non-parametric—it only embeds the fixed dataset you pass to `.fit_transform()`.\n"
-                "2. **Distorted global geometry:** `t-SNE` expands dense clusters and compresses sparse ones to match local neighborhood perplexity, so relative cluster sizes and distances *between* separated islands are not faithful Euclidean distances."
+            "Check Your Intuition: Should you use t-SNE embeddings as input to a classifier or standardize common-scale image pixels?": mo.md(
+                "**No!** Keep three practical rules in mind:\n"
+                "1. **No `.transform()` for new data:** Standard `t-SNE` is non-parametric—it only embeds the fixed dataset passed to `.fit_transform()`.\n"
+                "2. **Distorted global geometry:** `t-SNE` expands dense clusters and compresses sparse ones to match local perplexity, so cluster sizes and distances *between* separated islands are not faithful Euclidean distances. In modern workflows, **UMAP** (or **PaCMAP**) often complements `t-SNE` with faster scaling, better global structure, and out-of-sample `.transform()`.\n"
+                "3. **Don't z-score common-scale pixels:** Here Digits pixels already share `[0, 1]` intensity units—applying `StandardScaler` per pixel amplifies near-zero border noise pixels to unit variance and degrades PCA/t-SNE."
             )
         }
     )
@@ -546,7 +573,7 @@ def _():
     ## Lab 3 · DBSCAN Density Clustering Playground (`make_moons` & More)
 
     Unlike centroid algorithms, **DBSCAN** groups dense regions and explicitly rejects outliers as **Noise (`-1`)**. Every point falls into one of three roles:
-    - **Core Point:** Has at least `min_samples` points within radius `eps`.
+    - **Core Point:** Has at least `min_samples` points (including itself) within radius `eps`.
     - **Border Point:** Within `eps` of a core point, but has fewer than `min_samples` neighbors itself.
     - **Noise (`-1`):** Outside `eps` of every core point.
     """)
@@ -671,27 +698,8 @@ def _(db_dataset, db_eps, db_min_samples, db_noise, db_scale):
         gap=0.7,
     )
 
-    if _noise_pct > 0.45:
-        _msg = mo.callout(
-            mo.md(
-                "**Too Much Noise (`eps` too small or `min_samples` too high):** Most points lack enough neighbors inside radius `eps`. Increase `eps` or reduce `min_samples`."
-            ),
-            kind="warn",
-        )
-    elif _n_clusters == 1 and db_dataset.value in ("Moons", "Circles"):
-        _msg = mo.callout(
-            mo.md(
-                "**Clusters Merged (`eps` too large):** The neighborhood radius bridges the gap between the two shapes. Lower `eps` (try `0.25–0.45`) to separate them cleanly."
-            ),
-            kind="warn",
-        )
-    else:
-        _msg = mo.callout(
-            mo.md(
-                "Notice how DBSCAN finds arbitrary curved shapes automatically **without specifying `k` in advance**—and cleanly flags stray outliers as `Noise (-1)`."
-            ),
-            kind="success",
-        )
+    _msg_kind, _msg_md = dbscan_callout_spec(_n_clusters, _noise_pct)
+    _msg = mo.callout(mo.md(_msg_md), kind=_msg_kind)
 
     mo.vstack([_stats, mo.ui.plotly(_fig), _msg], gap=0.75)
 
@@ -891,7 +899,14 @@ def _(cmp_dataset, cmp_eps, cmp_k, cmp_linkage):
     _diag.update_yaxes(title_text="Merge Distance", row=1, col=2)
     style_fig(_diag, "Choosing k and Inspecting Hierarchical Merges", height=390)
 
-    mo.vstack([mo.ui.plotly(_fig), mo.ui.plotly(_diag)], gap=0.75)
+    _sil_caveat = mo.callout(
+        mo.md(
+            "**Silhouette Non-Convex Trap & Modern Alternatives:** Silhouette measures convex Euclidean compactness—on `Circles`, `k-Means` fails (`ARI ≈ 0.00`) yet beats `DBSCAN` (`ARI ≈ 0.92`) on Silhouette! To handle the blind spots shown here in modern scikit-learn, use **`HDBSCAN`** (`sklearn.cluster.HDBSCAN`) for varying densities without a fixed `eps`, or **`GaussianMixture`** (`sklearn.mixture.GaussianMixture`) for elliptical/anisotropic soft clusters."
+        ),
+        kind="info",
+    )
+
+    mo.vstack([mo.ui.plotly(_fig), mo.ui.plotly(_diag), _sil_caveat], gap=0.75)
 
 
 @app.cell
@@ -944,6 +959,30 @@ def _():
             "Strengths": "Finds arbitrary non-convex shapes, auto-detects k, flags noise (-1)",
             "Weaknesses": "Struggles with varying cluster densities; sensitive to eps",
             "Key Hyperparameters": "eps, min_samples",
+        },
+        {
+            "Algorithm": "HDBSCAN (sklearn.cluster)",
+            "Type": "Clustering",
+            "Scaling?": "Yes",
+            "Strengths": "Hierarchical density clustering; handles varying densities without global eps",
+            "Weaknesses": "Can mark sparse regions as noise; no native .predict() without approx helper",
+            "Key Hyperparameters": "min_cluster_size, min_samples, cluster_selection_epsilon",
+        },
+        {
+            "Algorithm": "Gaussian Mixture Model (GMM)",
+            "Type": "Probabilistic Clustering",
+            "Scaling?": "Yes",
+            "Strengths": "Soft cluster probabilities; models elliptical/anisotropic covariances",
+            "Weaknesses": "Requires choosing n_components; sensitive to initialization & singularities",
+            "Key Hyperparameters": "n_components, covariance_type",
+        },
+        {
+            "Algorithm": "UMAP (external: umap-learn)",
+            "Type": "Manifold Viz",
+            "Scaling?": "Yes",
+            "Strengths": "Faster than t-SNE, better global layout preservation, supports .transform()",
+            "Weaknesses": "Not bundled in scikit-learn; global distances still distorted vs. PCA",
+            "Key Hyperparameters": "n_neighbors, min_dist, metric",
         },
     ]
     mo.vstack(

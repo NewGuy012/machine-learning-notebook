@@ -91,7 +91,7 @@ def cv_callout_spec(
     if strategy == "KFold (unshuffled)":
         return (
             "warn",
-            f"**Class-Order Bias Active (`n_splits={n_splits}`, mean `{mean_score:.1%}`):** Because Iris is sorted by species, contiguous unshuffled folds still omit 1–2 species per validation fold and never mirror the full class balance. Switch to `StratifiedKFold` or enable shuffling.",
+            f"**Class-Order Bias Active (`n_splits={n_splits}`, mean `{mean_score:.1%}`):** Because Iris is sorted by species, contiguous unshuffled folds distort class balance in every split (and at `n_splits=2` or `3`, omit entire species from training folds). Switch to `StratifiedKFold` or enable shuffling.",
         )
     return (
         "success",
@@ -186,14 +186,14 @@ def run_svc_grid(cv_folds: int):
 
 @app.function
 @functools.lru_cache(maxsize=8)
-def fit_digits_binary(c_val: float, balanced: bool):
+def fit_digits_binary(reg_val: float, balanced: bool):
     digits = load_digits()
     y_bin = (digits.target == 9).astype(int)
     X_tr, X_te, y_tr, y_te, _, orig_te = train_test_split(
-        digits.data, y_bin, digits.target, random_state=0
+        digits.data, y_bin, digits.target, stratify=y_bin, random_state=0
     )
     dum_pred = DummyClassifier(strategy="most_frequent").fit(X_tr, y_tr).predict(X_te)
-    lr_reg = {"alpha": 1.0 / c_val} if LR_USES_ALPHA else {"C": c_val}
+    lr_reg = {"alpha": reg_val} if LR_USES_ALPHA else {"C": reg_val}
     pipe = make_pipeline(
         StandardScaler(),
         LogisticRegression(**lr_reg, class_weight="balanced" if balanced else None, max_iter=1500),
@@ -523,7 +523,18 @@ def _(vc_est, vc_folds):
         widths="equal",
         gap=0.8,
     )
-    mo.vstack([_stats, mo.ui.plotly(_fig)], gap=0.75)
+    _axis_note = (
+        "**Regularization Direction (`scikit-learn 1.10+`):** `logisticregression__alpha` (`= 1/C`) increases regularization from **left to right** (underfitting on the right)—the opposite direction of `svc__C` (stronger regularization on the left). "
+        if (vc_est.value == "LogisticRegression" and LR_USES_ALPHA)
+        else ""
+    )
+    _search_tip = mo.callout(
+        mo.md(
+            f"{_axis_note}Exhaustive `GridSearchCV` grows exponentially with more hyperparameters—see **`RandomizedSearchCV`** and **`HalvingGridSearchCV`** in **Notebook `05 · Advanced ML`** for budget-efficient tuning."
+        ),
+        kind="info",
+    )
+    mo.vstack([_stats, mo.ui.plotly(_fig), _search_tip], gap=0.75)
 
 
 @app.cell
@@ -548,11 +559,18 @@ def _():
         show_value=True,
         label="Decision Threshold P(y=9)",
     )
-    imb_c = mo.ui.dropdown(
-        options={"0.01": 0.01, "0.1": 0.1, "1.0": 1.0, "10.0": 10.0},
-        value="0.1",
-        label="LogisticRegression C",
-    )
+    if LR_USES_ALPHA:
+        imb_c = mo.ui.dropdown(
+            options={"0.1": 0.1, "1.0": 1.0, "10.0": 10.0, "100.0": 100.0},
+            value="10.0",
+            label="LogisticRegression α (1.10+)",
+        )
+    else:
+        imb_c = mo.ui.dropdown(
+            options={"0.01": 0.01, "0.1": 0.1, "1.0": 1.0, "10.0": 10.0},
+            value="0.1",
+            label="LogisticRegression C",
+        )
     imb_balanced = mo.ui.switch(value=False, label="class_weight='balanced'")
     mo.callout(
         mo.vstack(
@@ -684,6 +702,18 @@ def _(imb_balanced, imb_c, imb_threshold):
         row=1,
         col=1,
     )
+    _prevalence = float(np.mean(_y_te))
+    _fig_curves.add_trace(
+        go.Scatter(
+            x=[0, 1],
+            y=[_prevalence, _prevalence],
+            mode="lines",
+            name=f"No-Skill ({_prevalence:.0%})",
+            line={"color": "#94A3B8", "dash": "dot"},
+        ),
+        row=1,
+        col=2,
+    )
     _fig_curves.add_trace(
         go.Scatter(
             x=_pr_r, y=_pr_p, mode="lines", name="PR Curve", line={"color": "#EA580C", "width": 2.5}
@@ -754,7 +784,16 @@ def _(imb_balanced, imb_c, imb_threshold):
         widths="equal",
         gap=0.7,
     )
-    mo.vstack([_stats, mo.ui.plotly(_fig_top), mo.ui.plotly(_fig_curves), _gal_widget], gap=0.75)
+    _prod_warn = mo.callout(
+        mo.md(
+            "**Avoid Test-Set Threshold Leakage & Calibration Drift:** Dragging the threshold above illustrates test-set trade-offs pedagogically, but in real workflows you must tune thresholds via cross-validation (**`TunedThresholdClassifierCV`**) and evaluate once on the untouched test set. Notice also that `class_weight='balanced'` shifts predicted probabilities upward, distorting **probability calibration**—explore **`CalibratedClassifierCV`** and **`TunedThresholdClassifierCV`** in **Notebook `05 · Advanced ML`**."
+        ),
+        kind="warn",
+    )
+    mo.vstack(
+        [_stats, mo.ui.plotly(_fig_top), mo.ui.plotly(_fig_curves), _gal_widget, _prod_warn],
+        gap=0.75,
+    )
 
 
 @app.cell
@@ -769,20 +808,26 @@ def _():
         {
             "Scenario": "Rare-Event / Imbalanced Binary (Fraud, Disease)",
             "Recommended Splitter": "StratifiedKFold",
-            "Primary Metrics": "PR-AUC (Average Precision), F1, Recall@K",
+            "Primary Metrics": "Average Precision (AP, step-function PR-AUC), F1, Recall@K",
             "Watch Out For": "Accuracy Paradox—a constant majority baseline can look 95%+ accurate",
         },
         {
             "Scenario": "Ranking / Probability Calibration",
             "Recommended Splitter": "StratifiedKFold",
             "Primary Metrics": "ROC-AUC, Log Loss, Brier Score",
-            "Watch Out For": "Tuning decision thresholds on the final test set (use CV/val instead)",
+            "Watch Out For": "Tuning thresholds on test data or skewing probs with class_weight='balanced' (see Notebook 05)",
         },
         {
             "Scenario": "Grouped Patients / Repeated Subjects",
             "Recommended Splitter": "GroupKFold / StratifiedGroupKFold",
             "Primary Metrics": "Task metric computed strictly across unseen groups",
             "Watch Out For": "Splitting same patient across train & test inflates scores via leakage",
+        },
+        {
+            "Scenario": "Time Series / Temporal Forecasting",
+            "Recommended Splitter": "TimeSeriesSplit (with optional gap embargo)",
+            "Primary Metrics": "RMSE, MAE, directional accuracy / pinball loss",
+            "Watch Out For": "Random K-Fold leaks future points into past folds—see Notebook 05",
         },
         {
             "Scenario": "Regression (Continuous Targets)",

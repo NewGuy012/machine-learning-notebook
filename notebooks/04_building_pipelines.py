@@ -350,7 +350,7 @@ def _(pipe_estimator, pipe_reducer, pipe_scaler):
     ):
         _warn = mo.callout(
             mo.md(
-                "**No Scaler Selected:** Notice how `SVC` / `LogisticRegression` accuracy drops sharply without feature scaling! Add `MinMaxScaler` or `StandardScaler` in Step 1."
+                "**No Scaler Selected:** Without feature scaling, `SVC` kernel distances are dominated by high-variance columns (losing accuracy here and collapsing sharply under fixed `gamma`), while regularized `LogisticRegression` applies uneven $L_2$ shrinkage across feature scales (and default `lbfgs` fails to converge—this lab specifies `solver='newton-cholesky'` only so unscaled fits stay warning-free). Add `MinMaxScaler` or `StandardScaler` in Step 1."
             ),
             kind="warn",
         )
@@ -746,6 +746,13 @@ def _(ct_model):
         }
     )
 
+    _unit_note = mo.callout(
+        mo.md(
+            "**Reading Mixed-Type Weights & Modern Alternatives:** For `LogisticRegression`, standardized numeric weights reflect log-odds change **per +1 SD**, whereas one-hot categorical weights reflect **binary category membership (`0 → 1`)**—avoid comparing raw bar lengths across different units. For high-cardinality categoricals or native missing-value handling, see **`TargetEncoder`** and **`HistGradientBoostingClassifier`** in **Notebook `05 · Advanced ML`**."
+        ),
+        kind="info",
+    )
+
     mo.vstack(
         [
             _stats,
@@ -761,6 +768,7 @@ def _(ct_model):
                 kind="neutral",
             ),
             mo.ui.plotly(_fig),
+            _unit_note,
             _preview,
         ],
         gap=0.75,
@@ -794,6 +802,16 @@ def _():
             "Component": "Data Leakage Prevention",
             "Purpose": "Keep validation/test distributions strictly isolated during fitting",
             "Key Rule / Gotcha": "Never call scaler/imputer/selector .fit() or .fit_transform() before CV/split",
+        },
+        {
+            "Component": "TargetEncoder",
+            "Purpose": "Leak-free cross-fitted encoding for high-cardinality categoricals",
+            "Key Rule / Gotcha": "Always place inside Pipeline / ColumnTransformer (see Notebook 05)",
+        },
+        {
+            "Component": "TransformedTargetRegressor",
+            "Purpose": "Apply reversible transforms (e.g., log1p) to regression target y",
+            "Key Rule / Gotcha": "Keeps inverse-transform consistent across CV & predictions without leakage",
         },
     ]
     mo.vstack(

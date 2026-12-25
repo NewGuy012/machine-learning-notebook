@@ -16,6 +16,7 @@ app = marimo.App(width="medium", app_title="01 · Supervised Learning")
 with app.setup:
     import functools
     import warnings
+    from typing import Literal
 
     import marimo as mo
     import numpy as np
@@ -365,6 +366,34 @@ def fit_svm_2d(
     return svc, sc, X, X_tr, X_te, X_tr_m, X_te_m, y_tr, y_te, fnames, cnames, svc.fit_status_ == 0
 
 
+@app.function
+def knn_advice_spec(k: int, weights: str) -> tuple[Literal["warn", "info", "success"], str]:
+    if k <= 2:
+        return (
+            "warn",
+            "**High Variance (Overfitting zone):** At `k=1` or `2`, the boundary carves tiny jagged islands around individual training points (notice ~100% train accuracy with a wider generalization gap).",
+        )
+    if k >= 17:
+        extra = (
+            " Note that `weights='distance'` still shows `100%` train accuracy because each training point has distance `0` (infinite weight) to itself."
+            if weights == "distance"
+            else ""
+        )
+        return (
+            "warn",
+            f"**Higher Bias (Underfitting risk):** Very large `k` averages across distant points, smoothing out fine structure—especially on curved moons or concentric circles.{extra}",
+        )
+    if weights == "distance":
+        return (
+            "info",
+            f"**Distance-Weighted (`k={k}`):** Closer neighbors dominate the vote, smoothing test boundaries while `Train Accuracy` stays `100%` for *every* `k` (each training point has distance `0`, receiving infinite weight). Judge generalization by **Test Accuracy**, not Train Accuracy.",
+        )
+    return (
+        "success",
+        f"**Balanced Complexity (`k={k}`):** Smooth boundary capturing the underlying shape while ignoring isolated training noise. Try switching to `distance` weighting to give closer neighbors stronger votes.",
+    )
+
+
 @app.cell
 def _():
     mo.md("""
@@ -623,32 +652,13 @@ def _(knn_dataset, knn_k, knn_metric, knn_weights):
         gap=0.8,
     )
 
-    if _k <= 2 and knn_weights.value == "uniform":
-        _advice = mo.callout(
-            mo.md(
-                "**High Variance (Overfitting zone):** At `k=1` or `2`, the boundary carves tiny jagged islands around individual training points (notice ~100% train accuracy with a wider generalization gap)."
-            ),
-            kind="warn",
-        )
-    elif _k >= 17:
-        _advice = mo.callout(
-            mo.md(
-                "**Higher Bias (Underfitting risk):** Very large `k` averages across distant points, smoothing out fine structure—especially on curved moons or concentric circles."
-            ),
-            kind="warn",
-        )
-    else:
-        _advice = mo.callout(
-            mo.md(
-                f"**Balanced Complexity (`k={_k}`):** Smooth boundary capturing the underlying shape while ignoring isolated training noise. Try switching to `distance` weighting to give closer neighbors stronger votes."
-            ),
-            kind="success",
-        )
+    _adv_kind, _adv_md = knn_advice_spec(_k, knn_weights.value)
+    _advice = mo.callout(mo.md(_adv_md), kind=_adv_kind)
 
     _quiz = mo.accordion(
         {
-            "Check Your Intuition: Why does k=1 with uniform weights always achieve 100% training accuracy?": mo.md(
-                "Because each training point's **single closest neighbor in the training set is itself** (distance = 0), so a 1-NN classifier essentially acts as a lookup table on the training data—guaranteeing zero training error even on pure random noise!"
+            "Check Your Intuition: Why do k=1 (uniform) and ANY k with weights='distance' hit 100% training accuracy?": mo.md(
+                "Assuming distinct training feature vectors, each training point's single closest neighbor in the training set is **itself** (distance = 0). At `k=1` (`uniform`), it votes for its own label; with `weights='distance'`, distance `0` receives infinite inverse-distance weight for *every* `k`—turning training predictions into a lookup table even on pure random noise!"
             )
         }
     )
@@ -662,7 +672,7 @@ def _():
     ---
     ## Lab 2 · Kernelized SVMs & Why Feature Scaling Matters
 
-    Support Vector Machines with an **RBF kernel** classify points using pairwise Euclidean distances $K(x, x') = \\exp(-\\gamma \\|x - x'\\|^2)$. When features live on wildly different scales—like Breast Cancer's `mean area` (hundreds to thousands) vs. `mean smoothness` (`0.05`–`0.16`)—one feature dominates every distance calculation.
+    Support Vector Machines with an **RBF kernel** classify points using pairwise Euclidean distances $K(x, x') = \\exp(-\\gamma \\|x - x'\\|^2)$. When features live on wildly different scales—like Breast Cancer's `mean area` (`143.5`–`2501`) vs. `mean smoothness` (`0.053`–`0.163`)—one feature dominates every distance calculation. Modern scikit-learn defaults to `gamma="scale"` ($1 / (n_{\\text{features}} \\cdot \\text{Var}(X))$), which prevents total majority-class collapse yet still lets high-variance features drown out smaller ones until you scale each column.
 
     Below, explore **both** the full 30-feature Breast Cancer scaling effect and an interactive 2D **Support Vector Geometry Lab**.
     """)
@@ -774,7 +784,15 @@ def _():
         label="Regularization C",
     )
     svm_gamma = mo.ui.dropdown(
-        options={"scale": "scale", "0.05": 0.05, "0.2": 0.2, "1.0": 1.0, "5.0": 5.0, "20.0": 20.0},
+        options={
+            "scale": "scale",
+            "auto": "auto",
+            "0.05": 0.05,
+            "0.2": 0.2,
+            "1.0": 1.0,
+            "5.0": 5.0,
+            "20.0": 20.0,
+        },
         value="scale",
         label="Gamma (RBF/Poly)",
     )
@@ -782,7 +800,7 @@ def _():
         mo.vstack(
             [
                 mo.md(
-                    "**Interactive SVM Geometry Lab** — Toggle `Feature Scaler` on *Breast Cancer (Area vs Smoothness)* to watch the RBF boundary rescue itself!"
+                    "**Interactive SVM Geometry Lab** — Toggle `Feature Scaler` on *Breast Cancer (Area vs Smoothness)* to see how unscaled features flatten the RBF boundary onto `mean area` alone, or switch `Gamma` to `auto` / `0.2` to trigger the classic pre-0.22 accuracy collapse!"
                 ),
                 mo.hstack(
                     [svm_dataset, svm_scaler, svm_kernel, svm_c, svm_gamma],
@@ -894,12 +912,20 @@ def _(svm_c, svm_dataset, svm_gamma, svm_kernel, svm_scaler):
         _extra = (
             " The solver also hit `max_iter=50,000` without converging." if not _converged else ""
         )
-        _note = mo.callout(
-            mo.md(
-                f"**Scaling Collapse Detected:** Without scaling, `mean area` spans ~`200–2500` while `mean smoothness` spans `0.05–0.16`, distorting `{svm_kernel.value}` kernel distances and margins.{_extra} Switch `Feature Scaler` to `MinMaxScaler` or `StandardScaler`."
-            ),
-            kind="danger",
-        )
+        if svm_gamma.value == "scale" and svm_kernel.value == "rbf":
+            _note = mo.callout(
+                mo.md(
+                    f"**1D Feature-Dominance Collapse (`gamma='scale'`):** Without scaling, `mean area` (`143.5–2501`) swamps `mean smoothness` (`0.053–0.163`). Modern `gamma='scale'` adjusts globally by `1 / (d * Var(X))`, so test accuracy stays near ~89%—yet look at the contours: the boundary collapses into a nearly vertical 1D split ignoring `mean smoothness`! Switch `Gamma` to `auto` (pre-0.22 default) or `0.2` to see full accuracy collapse (~68%), or enable `MinMaxScaler` / `StandardScaler`.{_extra}"
+                ),
+                kind="warn",
+            )
+        else:
+            _note = mo.callout(
+                mo.md(
+                    f"**Scaling Collapse Detected:** Without scaling, `mean area` (`143.5–2501`) swamps `mean smoothness` (`0.053–0.163`), distorting `{svm_kernel.value}` kernel distances and margins.{_extra} Switch `Feature Scaler` to `MinMaxScaler` or `StandardScaler`."
+                ),
+                kind="danger",
+            )
     elif not _converged:
         _note = mo.callout(
             mo.md(
@@ -924,7 +950,7 @@ def _():
     ---
     ## Lab 3 · Decision Trees & Tree Ensembles (`Random Forest` & `Gradient Boosting`)
 
-    Trees learn **axis-aligned if/else splits** and do **not** require feature scaling. A single deep tree overfits easily, whereas ensembles tame variance (**Random Forest**: averaging randomized trees) or bias (**Gradient Boosted Decision Trees**: fitting trees sequentially to residual errors).
+    Trees learn **axis-aligned if/else splits** and do **not** require feature scaling. A single deep tree overfits easily, whereas ensembles tame variance (**Random Forest**: averaging randomized trees) or bias (**Gradient Boosted Decision Trees**: fitting trees sequentially to negative gradients of the loss—*pseudo-residuals*).
     """)
 
 
@@ -973,6 +999,12 @@ def _(gbdt_lr, tree_dataset, tree_depth, tree_n_est):
     _n_est = int(tree_n_est.value)
     _lr = float(gbdt_lr.value)
 
+    _gbdt_depth = min(_depth, 5)
+    _gbdt_label = (
+        f"Gradient Boosted Trees (depth={_gbdt_depth} cap)"
+        if _depth > 5
+        else "Gradient Boosted Trees"
+    )
     _models = [
         ("Decision Tree", DecisionTreeClassifier(max_depth=_depth, random_state=42)),
         (
@@ -980,9 +1012,9 @@ def _(gbdt_lr, tree_dataset, tree_depth, tree_n_est):
             RandomForestClassifier(n_estimators=_n_est, max_depth=_depth, random_state=42),
         ),
         (
-            "Gradient Boosted Trees",
+            _gbdt_label,
             GradientBoostingClassifier(
-                n_estimators=_n_est, max_depth=min(_depth, 5), learning_rate=_lr, random_state=42
+                n_estimators=_n_est, max_depth=_gbdt_depth, learning_rate=_lr, random_state=42
             ),
         ),
     ]
@@ -1060,10 +1092,17 @@ def _(gbdt_lr, tree_dataset, tree_depth, tree_n_est):
     )
     _fig2.update_xaxes(title_text="max_depth", row=1, col=1)
     _fig2.update_yaxes(title_text="Test Accuracy", range=[0.85, 1.0], row=1, col=1)
-    _fig2.update_xaxes(title_text="Gini Importance", row=1, col=2)
+    _fig2.update_xaxes(title_text="Gini Importance (MDI, train split)", row=1, col=2)
     style_fig(_fig2, "Why Ensembles Outperform Single Trees on Real Tabular Data", height=380)
 
-    mo.vstack([mo.ui.plotly(_fig), mo.ui.plotly(_fig2)], gap=0.75)
+    _modern_tree_note = mo.callout(
+        mo.md(
+            "**Modern Tabular Practice:** Random Forest `feature_importances_` computes **Mean Decrease in Impurity (MDI)** on training splits, which is biased toward high-cardinality/continuous features. For larger tabular datasets, prefer scikit-learn's histogram-based **`HistGradientBoostingClassifier`** (native `NaN` & categorical support) and evaluate importance on held-out data with **`permutation_importance`**—both explored in **Notebook `05 · Advanced ML`**."
+        ),
+        kind="info",
+    )
+
+    mo.vstack([mo.ui.plotly(_fig), mo.ui.plotly(_fig2), _modern_tree_note], gap=0.75)
 
 
 @app.cell
@@ -1091,7 +1130,7 @@ def _():
     showdown_c = mo.ui.dropdown(
         options={"0.05": 0.05, "0.5": 0.5, "1.0": 1.0, "10.0": 10.0},
         value="1.0",
-        label="Linear / SVM C",
+        label="Linear / SVM C (LogReg α=1/C in 1.10+)",
     )
     showdown_mlp = mo.ui.dropdown(
         options={"(16,)": (16,), "(64, 32)": (64, 32), "(80, 80)": (80, 80)},
@@ -1359,7 +1398,16 @@ def _(reg_alpha, reg_degree, reg_model, reg_noise):
         widths="equal",
         gap=0.8,
     )
-    _items = [_stats, mo.ui.plotly(_fig)]
+    _items = [
+        _stats,
+        mo.ui.plotly(_fig),
+        mo.callout(
+            mo.md(
+                "**Comparing `α` across Ridge vs. Lasso:** In scikit-learn, `Ridge` minimizes $\\|y - Xw\\|_2^2 + \\alpha\\|w\\|_2^2$, whereas `Lasso` divides the data loss by $2n$ ($\\frac{1}{2n}\\|y - Xw\\|_2^2 + \\alpha\\|w\\|_1$). On these $n=28$ training points, the same numeric `α` applies $2n = 56\\times$ stronger effective regularization in `Lasso` than in `Ridge`."
+            ),
+            kind="neutral",
+        ),
+    ]
     if isinstance(_pipe[-1], Lasso) and _pipe[-1].n_iter_ >= _pipe[-1].max_iter:
         _items.append(
             mo.callout(
@@ -1379,7 +1427,7 @@ def _():
             "Algorithm": "k-Nearest Neighbors (k-NN)",
             "Tasks": "Class / Reg",
             "Scaling?": "Yes",
-            "Strengths": "Simple baseline, non-parametric, zero training time",
+            "Strengths": "Simple baseline, non-parametric, minimal/lazy training",
             "Weaknesses": "Slow prediction on large N, struggles in high dimensions",
             "Key Hyperparameters": "n_neighbors, weights, metric",
         },
@@ -1394,7 +1442,7 @@ def _():
         {
             "Algorithm": "Gaussian / Multinomial Naive Bayes",
             "Tasks": "Class",
-            "Scaling?": "No",
+            "Scaling?": "No (GaussianNB var_smoothing uses max var; MultinomialNB needs ≥ 0)",
             "Strengths": "Extremely fast, strong baseline for text & high-dim data",
             "Weaknesses": "Assumes conditional independence of features",
             "Key Hyperparameters": "alpha (smoothing), var_smoothing",
@@ -1412,16 +1460,16 @@ def _():
             "Tasks": "Class / Reg",
             "Scaling?": "No",
             "Strengths": "Strong out-of-the-box accuracy, parallelizable, low tuning",
-            "Weaknesses": "Larger memory footprint, less interpretable than 1 tree",
+            "Weaknesses": "Larger memory footprint, MDI feature importances biased",
             "Key Hyperparameters": "n_estimators, max_depth, max_features",
         },
         {
-            "Algorithm": "Gradient Boosted Trees (GBDT)",
+            "Algorithm": "Gradient Boosted Trees (GBDT / HistGBDT)",
             "Tasks": "Class / Reg",
             "Scaling?": "No",
-            "Strengths": "State-of-the-art on tabular data, compact fast inference",
+            "Strengths": "Top classic tabular family; HistGradientBoosting adds fast binning & native NaN/cats (Notebook 05)",
             "Weaknesses": "Sensitive to hyperparameters, sequential training",
-            "Key Hyperparameters": "n_estimators, learning_rate, max_depth",
+            "Key Hyperparameters": "max_iter / n_estimators, learning_rate, max_leaf_nodes / max_depth",
         },
         {
             "Algorithm": "Kernelized SVMs (SVC / SVR)",
