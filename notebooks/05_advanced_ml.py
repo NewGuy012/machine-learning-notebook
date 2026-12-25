@@ -660,6 +660,7 @@ def _(interp_depth, interp_feat, interp_split):
             marker_color=["#DC2626" if _is_noise[i] else "#2563EB" for i in _mdi_order],
             text=[f"{_mdi[i]:.3f}" for i in _mdi_order],
             textposition="outside",
+            cliponaxis=False,
             showlegend=False,
         ),
         row=1,
@@ -672,16 +673,27 @@ def _(interp_depth, interp_feat, interp_split):
             orientation="h",
             error_x={"type": "data", "array": _p_std[_perm_order], "visible": True},
             marker_color=["#DC2626" if _is_noise[i] else "#2563EB" for i in _perm_order],
-            text=[f"{_p_mean[i]:+.3f}" for i in _perm_order],
-            textposition="outside",
+            hovertemplate="%{y}: %{x:+.3f}<extra></extra>",
             showlegend=False,
         ),
         row=1,
         col=2,
     )
     _fig_imp.add_vline(x=0.0, line_dash="dash", line_color="#475569", row=1, col=2)
-    _fig_imp.update_xaxes(title_text="MDI Share (Blue = Signal · Red = Noise)", row=1, col=1)
-    _fig_imp.update_xaxes(title_text="Mean Accuracy Drop ±1 std", row=1, col=2)
+    _fig_imp.update_xaxes(
+        title_text="MDI Share (Blue = Signal · Red = Noise)",
+        range=[0.0, float(np.max(_mdi)) * 1.24],
+        row=1,
+        col=1,
+    )
+    _p_lo = float(np.min(_p_mean - _p_std))
+    _p_hi = float(np.max(_p_mean + _p_std))
+    _fig_imp.update_xaxes(
+        title_text="Mean Accuracy Drop ±1 std",
+        range=[min(-0.025, _p_lo - 0.015), max(0.05, _p_hi * 1.12)],
+        row=1,
+        col=2,
+    )
     style_fig(
         _fig_imp, "Feature Importance Audit: Gini MDI Trap vs. Permutation Importance", height=390
     )

@@ -46,7 +46,7 @@ CAPTURE_SPECS: tuple[tuple[str, str, str, str, int, int], ...] = (
         "strong",
         "Interpretability Controls",
         24,
-        740,
+        675,
     ),
 )
 
