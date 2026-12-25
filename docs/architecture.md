@@ -8,7 +8,7 @@ Pure-Python reactive [Marimo](https://marimo.io/) notebooks exported to a zero-i
 flowchart LR
     NB["notebooks/*.py (Marimo + PEP 723)"] --> CHECK["ruff · marimo check · unittest"]
     NB --> BUILD["scripts/build_site.py (html-wasm)"]
-    BUILD --> SITE["_site/ (index.html + 4 WASM apps)"]
+    BUILD --> SITE["_site/ (index.html + 5 WASM apps)"]
     SITE --> PAGES["GitHub Pages (deploy-pages.yml)"]
     ASSETS["scripts/generate_assets.py"] --> PNG["assets/*.png (README previews)"]
 ```
@@ -20,7 +20,7 @@ machine-learning-notebook/
 ├── .github/workflows/deploy-pages.yml   # Lint, test, WASM export, and Pages deploy
 ├── assets/                              # High-DPI preview PNGs for README
 ├── docs/architecture.md                 # System architecture, CI/CD, and dev commands
-├── notebooks/                           # Interactive Marimo ML labs (01–04)
+├── notebooks/                           # Interactive Marimo ML labs (01–05)
 ├── scripts/
 │   ├── build_site.py                    # Exports notebooks to _site/ + builds landing page
 │   └── generate_assets.py               # Regenerates static preview PNGs in assets/
@@ -41,7 +41,7 @@ machine-learning-notebook/
   - Exports each notebook with `marimo export html-wasm --mode run --show-code --no-sandbox -f` into `_site/<slug>/`.
   - Renders `_site/index.html` using `html.escape`, a strict Content Security Policy (`default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none';`), and `.nojekyll`.
 - **Preview Asset Generator ([`scripts/generate_assets.py`](../scripts/generate_assets.py)):**
-  - Captures the 4 high-DPI (`2×`) live Marimo UI screenshots in [`assets/`](../assets/) from `marimo run` via headless Chromium CDP and `websockets`.
+  - Captures the 5 high-DPI (`2×`) live Marimo UI screenshots in [`assets/`](../assets/) from `marimo run` via headless Chromium CDP and `websockets`.
 - **Smoke Tests ([`tests/test_smoke.py`](../tests/test_smoke.py)):**
   - Verifies each notebook runs with zero warnings and emits a `Reference` `marimo-table`.
   - Ensures each notebook's PEP 723 `dependencies` match its AST-parsed third-party imports.

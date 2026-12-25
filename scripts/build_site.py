@@ -66,6 +66,23 @@ NOTEBOOK_CATALOG: list[NotebookEntry] = [
         ),
         "tags": ["Pipeline", "Data Leakage", "GridSearchCV", "ColumnTransformer"],
     },
+    {
+        "slug": "05_advanced_ml",
+        "title": "05 · Advanced ML",
+        "subtitle": "Modern Tabular, Interpretability & Reliability",
+        "description": (
+            "Explore HistGradientBoosting native NaNs & monotonic constraints, TargetEncoder, "
+            "MDI bias vs. Permutation Importance & PDP/ICE, probability calibration, "
+            "TunedThresholdClassifierCV, TimeSeriesSplit, and Halving/Randomized search."
+        ),
+        "tags": [
+            "HistGBDT",
+            "TargetEncoder",
+            "Permutation Importance",
+            "Calibration",
+            "TimeSeriesSplit",
+        ],
+    },
 ]
 
 INDEX_TEMPLATE = """<!doctype html>

@@ -40,6 +40,14 @@ CAPTURE_SPECS: tuple[tuple[str, str, str, str, int, int], ...] = (
     ),
     ("03_evaluation_curves.png", "notebooks/03_model_evaluation.py", "h2", "Lab 3", 16, 775),
     ("04_gridsearch_heatmap.png", "notebooks/04_building_pipelines.py", "h2", "Lab 3", 12, 775),
+    (
+        "05_advanced_ml.png",
+        "notebooks/05_advanced_ml.py",
+        "strong",
+        "Interpretability Controls",
+        24,
+        740,
+    ),
 )
 
 READY_JS = """(() => {

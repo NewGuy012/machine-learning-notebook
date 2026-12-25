@@ -110,7 +110,9 @@ class SmokeTests(unittest.TestCase):
 
     def test_notebook_edge_cases(self) -> None:
         nb1 = _load_module(ROOT / "notebooks" / "01_supervised_learning.py")
+        nb2 = _load_module(ROOT / "notebooks" / "02_unsupervised_learning.py")
         nb3 = _load_module(ROOT / "notebooks" / "03_model_evaluation.py")
+        nb5 = _load_module(ROOT / "notebooks" / "05_advanced_ml.py")
 
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
@@ -119,16 +121,42 @@ class SmokeTests(unittest.TestCase):
                 "Breast Cancer (Area vs Smoothness)", "None (Unscaled)", "poly", 10.0, 5.0
             )
             elapsed = time.perf_counter() - t0
+            nb1.fit_svm_2d(
+                "Breast Cancer (Area vs Smoothness)", "None (Unscaled)", "rbf", 1.0, "auto"
+            )
             _, mlp_acc = nb1.fit_showdown_mlp("Circles (Concentric)", (16,), "tanh")
+            _, y_te_bin, *_ = nb3.fit_digits_binary(10.0 if nb3.LR_USES_ALPHA else 0.1, False)
+            _, _, _, p_mono, _, _ = nb5.fit_tabular_lab(5)
+            _, names, _, _, _, mdi, perm_mean, _ = nb5.fit_interpretability_lab(
+                18, "Held-Out Test (Correct)"
+            )
+            cal = nb5.fit_calibration_lab("GaussianNB", "sigmoid")
+            sr = nb5.run_search_budget_lab(12, 2)
 
         self.assertEqual([str(w.message) for w in caught], [])
         self.assertFalse(converged)
         self.assertLess(elapsed, 1.0)
         self.assertGreaterEqual(mlp_acc, 0.80)
 
+        self.assertEqual(nb1.knn_advice_spec(1, "distance")[0], "warn")
+        self.assertNotIn("Balanced", nb1.knn_advice_spec(1, "distance")[1])
+        self.assertEqual(nb1.knn_advice_spec(7, "distance")[0], "info")
+
+        self.assertEqual(nb2.dbscan_callout_spec(1, 0.0)[0], "warn")
+        self.assertEqual(nb2.dbscan_callout_spec(0, 0.1)[0], "warn")
+
         self.assertEqual(nb3.cv_callout_spec("KFold (unshuffled)", 2, 0.32)[0], "warn")
         self.assertEqual(nb3.cv_callout_spec("KFold (unshuffled)", 3, 0.0)[0], "danger")
         self.assertEqual(nb3.cv_callout_spec("StratifiedKFold", 3, 0.96)[0], "success")
+        self.assertAlmostEqual(float(y_te_bin.mean()), 0.100, delta=0.005)
+
+        self.assertEqual(int((p_mono[1:] - p_mono[:-1] > 1e-6).sum()), 0)
+        id_idx = names.index("noise_random_id")
+        self.assertGreater(float(mdi[id_idx]), 0.10)
+        self.assertLess(float(perm_mean[id_idx]), 0.03)
+        self.assertLess(cal["brier_cal"], cal["brier_raw"] * 0.5)
+        self.assertGreaterEqual(sr["halv_rounds"], 2)
+        self.assertLess(sr["halv_budget"], sr["grid_budget"])
 
 
 if __name__ == "__main__":

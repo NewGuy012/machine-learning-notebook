@@ -27,6 +27,11 @@ Explore decision boundaries, dimensionality reduction, validation pitfalls, and 
 | **Imbalanced Metrics & Confusion Matrix** | **Pipeline GridSearchCV Surface** |
 | ![Imbalanced Metrics and Confusion Matrix](assets/03_evaluation_curves.png) | ![Pipeline GridSearch Heatmap](assets/04_gridsearch_heatmap.png) |
 
+<p align="center">
+  <strong>Advanced ML 路 MDI Bias Trap vs. Permutation Importance</strong><br />
+  <img src="assets/05_advanced_ml.png" alt="Advanced ML MDI Bias vs Permutation Importance" width="680" />
+</p>
+
 ---
 
 ## Notebooks
@@ -39,6 +44,7 @@ All labs are deterministic, pure-Python [Marimo](https://marimo.io/) notebooks鈥
 | [02 路 Unsupervised Learning](notebooks/02_unsupervised_learning.py) | Scaled vs. unscaled PCA, NMF parts, t-SNE, k-Means, Agglomerative, DBSCAN | Breast Cancer, Digits, Moons, Circles, Blobs | [Open](https://newguy012.github.io/machine-learning-notebook/02_unsupervised_learning/) |
 | [03 路 Model Evaluation](notebooks/03_model_evaluation.py) | `KFold` vs. `StratifiedKFold`, learning/validation curves, `GridSearchCV`, ROC/PR thresholds | Iris, Breast Cancer, Digits (`== 9`) | [Open](https://newguy012.github.io/machine-learning-notebook/03_model_evaluation/) |
 | [04 路 Building Pipelines](notebooks/04_building_pipelines.py) | `Pipeline` builder, data leakage simulator, multi-model `GridSearchCV`, `ColumnTransformer` | Breast Cancer, High-Dim Noise, Synthetic Tabular | [Open](https://newguy012.github.io/machine-learning-notebook/04_building_pipelines/) |
+| [05 路 Advanced ML](notebooks/05_advanced_ml.py) | `HistGradientBoosting`, `TargetEncoder`, MDI vs. Permutation Importance & PDP/ICE, Calibration, `TunedThresholdClassifierCV`, `TimeSeriesSplit`, Halving Search | Synthetic Credit/Noise/Time-Series, Digits (`== 9`), Breast Cancer | [Open](https://newguy012.github.io/machine-learning-notebook/05_advanced_ml/) |
 
 ---
 
