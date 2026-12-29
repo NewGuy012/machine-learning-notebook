@@ -13,7 +13,7 @@ import unittest
 import warnings
 from pathlib import Path
 
-from scripts import build_site
+from scripts import build_site, generate_assets
 
 ROOT = Path(__file__).resolve().parent.parent
 NOTEBOOKS = sorted((ROOT / "notebooks").glob("*.py"))
@@ -108,10 +108,59 @@ class SmokeTests(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 build_site.resolve_notebook_path("missing_lab", nb_dir)
 
+    def test_build_site_verify_site(self) -> None:
+        sample: build_site.NotebookEntry = {
+            "slug": "a_lab",
+            "title": "A",
+            "subtitle": "S",
+            "description": "D",
+            "tags": ["T"],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            site_dir = Path(tmp)
+            index_path = site_dir / "index.html"
+            nojekyll = site_dir / ".nojekyll"
+            nb_html = site_dir / "a_lab" / "index.html"
+            nb_html.parent.mkdir()
+            index_path.write_text(build_site.render_index([sample]), encoding="utf-8")
+            nojekyll.touch()
+            nb_html.write_text('<marimo-wasm hidden=""></marimo-wasm>', encoding="utf-8")
+
+            build_site.verify_site(site_dir, [sample])
+
+            nb_html.write_text("<html></html>", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                build_site.verify_site(site_dir, [sample])
+
+            nb_html.unlink()
+            with self.assertRaises(FileNotFoundError):
+                build_site.verify_site(site_dir, [sample])
+
+            nb_html.write_text('<marimo-wasm hidden=""></marimo-wasm>', encoding="utf-8")
+            nojekyll.unlink()
+            with self.assertRaises(FileNotFoundError):
+                build_site.verify_site(site_dir, [sample])
+
+            nojekyll.touch()
+            index_path.write_text("<html></html>", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                build_site.verify_site(site_dir, [sample])
+
+    def test_generate_assets_specs_parity(self) -> None:
+        spec_slugs = [spec.slug for spec in generate_assets.CAPTURE_SPECS]
+        self.assertEqual(len(spec_slugs), len(set(spec_slugs)))
+        catalog_slugs = {entry["slug"] for entry in build_site.NOTEBOOK_CATALOG}
+        self.assertEqual(set(spec_slugs), catalog_slugs)
+        for spec in generate_assets.CAPTURE_SPECS:
+            with self.subTest(slug=spec.slug):
+                nb_path = build_site.resolve_notebook_path(spec.slug)
+                self.assertIn(spec.text, nb_path.read_text(encoding="utf-8"))
+
     def test_notebook_edge_cases(self) -> None:
         nb1 = _load_module(ROOT / "notebooks" / "01_supervised_learning.py")
         nb2 = _load_module(ROOT / "notebooks" / "02_unsupervised_learning.py")
         nb3 = _load_module(ROOT / "notebooks" / "03_model_evaluation.py")
+        nb4 = _load_module(ROOT / "notebooks" / "04_building_pipelines.py")
         nb5 = _load_module(ROOT / "notebooks" / "05_advanced_ml.py")
 
         with warnings.catch_warnings(record=True) as caught:
@@ -127,11 +176,15 @@ class SmokeTests(unittest.TestCase):
             _, mlp_acc = nb1.fit_showdown_mlp("Circles (Concentric)", (16,), "tanh")
             _, y_te_bin, *_ = nb3.fit_digits_binary(10.0 if nb3.LR_USES_ALPHA else 0.1, False)
             _, _, _, p_mono, _, _ = nb5.fit_tabular_lab(5)
+            nb5.fit_tabular_lab(4)
             _, names, _, _, _, mdi, perm_mean, _ = nb5.fit_interpretability_lab(
                 18, "Held-Out Test (Correct)"
             )
+            nb5.fit_interpretability_lab(18, "Training Set (Overfit Bias)")
+            nb5.compute_pdp_ice(18, "noise_random_id")
             cal = nb5.fit_calibration_lab("GaussianNB", "sigmoid")
             sr = nb5.run_search_budget_lab(12, 2)
+            nb5.run_search_budget_lab(10, 3)
 
         self.assertEqual([str(w.message) for w in caught], [])
         self.assertFalse(converged)
@@ -150,6 +203,11 @@ class SmokeTests(unittest.TestCase):
         self.assertEqual(nb3.cv_callout_spec("StratifiedKFold", 3, 0.96)[0], "success")
         self.assertAlmostEqual(float(y_te_bin.mean()), 0.100, delta=0.005)
 
+        fig_sub = nb4.go.Figure().add_annotation(y=1.0, yanchor="bottom", text="Panel")
+        fig_br = nb4.go.Figure().add_annotation(y=1.0, yanchor="bottom", text="Line 1<br>Line 2")
+        self.assertEqual(nb4.style_fig(fig_sub, "T").layout.margin.t, 76)
+        self.assertEqual(nb4.style_fig(fig_br, "T").layout.margin.t, 92)
+
         self.assertEqual(int((p_mono[1:] - p_mono[:-1] > 1e-6).sum()), 0)
         id_idx = names.index("noise_random_id")
         self.assertGreater(float(mdi[id_idx]), 0.10)
@@ -157,6 +215,9 @@ class SmokeTests(unittest.TestCase):
         self.assertLess(cal["brier_cal"], cal["brier_raw"] * 0.5)
         self.assertGreaterEqual(sr["halv_rounds"], 2)
         self.assertLess(sr["halv_budget"], sr["grid_budget"])
+        self.assertGreaterEqual(nb5.fit_tabular_baselines.cache_info().hits, 1)
+        self.assertGreaterEqual(nb5.fit_interpretability_rf.cache_info().hits, 2)
+        self.assertGreaterEqual(nb5.run_svc_grid_budget.cache_info().hits, 1)
 
 
 if __name__ == "__main__":
