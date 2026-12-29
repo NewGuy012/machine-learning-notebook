@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import html
+import os
 import re
 import shutil
 import subprocess
@@ -163,7 +165,8 @@ INDEX_TEMPLATE = """<!doctype html>
       <p class="lead">
         Interactive, visual machine learning labs built with <strong>scikit-learn</strong>,
         <strong>Plotly</strong>, and <strong>Marimo</strong>. Everything runs directly in your browser—no
-        local Python setup required. First load takes a few seconds while WebAssembly initializes.
+        local Python setup required. Pre-rendered charts appear immediately while WebAssembly
+        initializes interactive controls.
       </p>
     </header>
     <section class="grid">
@@ -236,37 +239,77 @@ def render_index(catalog: Sequence[NotebookEntry]) -> str:
     return INDEX_TEMPLATE.format(cards="\n".join(render_card(entry) for entry in catalog))
 
 
+def export_notebook(
+    entry: NotebookEntry,
+    site_dir: Path = SITE_DIR,
+    notebooks_dir: Path = NOTEBOOKS_DIR,
+) -> Path:
+    slug = validate_slug(entry["slug"])
+    nb_path = resolve_notebook_path(slug, notebooks_dir)
+    out_dir = site_dir / slug
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_file = out_dir / "index.html"
+    cmd = [
+        sys.executable,
+        "-m",
+        "marimo",
+        "export",
+        "html-wasm",
+        str(nb_path),
+        "-o",
+        str(out_file),
+        "--single-file",
+        "--execute",
+        "--mode",
+        "run",
+        "--show-code",
+        "--no-sandbox",
+        "-f",
+    ]
+    print(f"Exporting {nb_path.name} -> {out_file} ...")
+    subprocess.run(cmd, check=True)  # noqa: S603
+    return out_file
+
+
+def verify_site(site_dir: Path, catalog: Sequence[NotebookEntry]) -> None:
+    index_path = site_dir / "index.html"
+    if not index_path.is_file():
+        raise FileNotFoundError(f"Missing landing page: {index_path}")
+    if not (site_dir / ".nojekyll").is_file():
+        raise FileNotFoundError(f"Missing .nojekyll marker in {site_dir}")
+
+    index_html = index_path.read_text(encoding="utf-8")
+    base = site_dir.resolve()
+    for entry in catalog:
+        slug = validate_slug(entry["slug"])
+        if f'href="./{slug}/"' not in index_html:
+            raise ValueError(f"Landing page missing link for {slug!r}")
+        out_file = (base / slug / "index.html").resolve()
+        if not out_file.is_relative_to(base):
+            raise ValueError(f"Export path escapes site dir: {out_file}")
+        if not out_file.is_file() or out_file.stat().st_size == 0:
+            raise FileNotFoundError(f"Missing or empty notebook export: {out_file}")
+        if "<marimo-wasm" not in out_file.read_text(encoding="utf-8"):
+            raise ValueError(f"Export missing <marimo-wasm marker: {out_file}")
+
+
 def build_site() -> None:
     validate_catalog(NOTEBOOK_CATALOG, NOTEBOOKS_DIR)
     if SITE_DIR.exists():
         shutil.rmtree(SITE_DIR)
     SITE_DIR.mkdir(parents=True)
 
-    for entry in NOTEBOOK_CATALOG:
-        slug = validate_slug(entry["slug"])
-        nb_path = resolve_notebook_path(slug, NOTEBOOKS_DIR)
-        out_dir = SITE_DIR / slug
-        cmd = [
-            sys.executable,
-            "-m",
-            "marimo",
-            "export",
-            "html-wasm",
-            str(nb_path),
-            "-o",
-            str(out_dir),
-            "--mode",
-            "run",
-            "--show-code",
-            "--no-sandbox",
-            "-f",
-        ]
-        print(f"Exporting {nb_path.name} -> {out_dir} ...")
-        subprocess.run(cmd, check=True)  # noqa: S603
+    max_workers = max(1, min(len(NOTEBOOK_CATALOG), os.cpu_count() or 4))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+        futures = [pool.submit(export_notebook, entry) for entry in NOTEBOOK_CATALOG]
+        for fut in concurrent.futures.as_completed(futures):
+            fut.result()
 
     (SITE_DIR / "index.html").write_text(render_index(NOTEBOOK_CATALOG), encoding="utf-8")
     (SITE_DIR / ".nojekyll").touch()
-    print(f"Static WASM site ready at: {SITE_DIR}")
+    verify_site(SITE_DIR, NOTEBOOK_CATALOG)
+    total_mb = sum(p.stat().st_size for p in SITE_DIR.rglob("*") if p.is_file()) / 1_048_576
+    print(f"Static WASM site ready at: {SITE_DIR} ({total_mb:.2f} MiB)")
 
 
 if __name__ == "__main__":
