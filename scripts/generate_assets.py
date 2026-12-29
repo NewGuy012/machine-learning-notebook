@@ -13,58 +13,57 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import NamedTuple
 
 import websockets
 
 ROOT = Path(__file__).resolve().parent.parent
+NOTEBOOKS_DIR = ROOT / "notebooks"
 ASSETS_DIR = ROOT / "assets"
 VIEWPORT_WIDTH = 1280
 DEVICE_SCALE_FACTOR = 2
 
-CAPTURE_SPECS: tuple[tuple[str, str, str, str, int, int], ...] = (
-    (
-        "01_decision_boundaries.png",
-        "notebooks/01_supervised_learning.py",
-        "strong",
-        "k-NN Controls",
-        26,
-        745,
+
+class CaptureSpec(NamedTuple):
+    filename: str
+    slug: str
+    tag: str
+    text: str
+    top_pad: int
+    viewport_height: int
+
+
+CAPTURE_SPECS: tuple[CaptureSpec, ...] = (
+    CaptureSpec(
+        "01_decision_boundaries.png", "01_supervised_learning", "strong", "k-NN Controls", 26, 745
     ),
-    (
-        "02_clustering_comparison.png",
-        "notebooks/02_unsupervised_learning.py",
-        "h2",
-        "Lab 4",
-        16,
-        765,
-    ),
-    ("03_evaluation_curves.png", "notebooks/03_model_evaluation.py", "h2", "Lab 3", 16, 775),
-    ("04_gridsearch_heatmap.png", "notebooks/04_building_pipelines.py", "h2", "Lab 3", 12, 775),
-    (
-        "05_advanced_ml.png",
-        "notebooks/05_advanced_ml.py",
-        "strong",
-        "Interpretability Controls",
-        24,
-        675,
+    CaptureSpec("02_clustering_comparison.png", "02_unsupervised_learning", "h2", "Lab 4", 16, 765),
+    CaptureSpec("03_evaluation_curves.png", "03_model_evaluation", "h2", "Lab 3", 16, 775),
+    CaptureSpec("04_gridsearch_heatmap.png", "04_building_pipelines", "h2", "Lab 3", 12, 775),
+    CaptureSpec(
+        "05_advanced_ml.png", "05_advanced_ml", "strong", "Interpretability Controls", 24, 675
     ),
 )
 
-READY_JS = """(() => {
-    function countDeep(root, sel) {
+
+def _ready_js(slug: str) -> str:
+    expected_file = json.dumps(f"{slug}.py")
+    return f"""(() => {{
+    function countDeep(root, sel) {{
         let n = root.querySelectorAll(sel).length;
-        for (const el of root.querySelectorAll('*')) {
+        for (const el of root.querySelectorAll('*')) {{
             if (el.shadowRoot) n += countDeep(el.shadowRoot, sel);
-        }
+        }}
         return n;
-    }
-    return {
+    }}
+    return {{
+        slugOk: new URLSearchParams(window.location.search).get('file') === {expected_file},
         mplots: document.querySelectorAll('marimo-plotly').length,
         svgs: countDeep(document, '.js-plotly-plot svg.main-svg'),
         tables: document.querySelectorAll('marimo-table').length,
         spinning: document.querySelectorAll('.animate-spin').length,
-    };
-})()"""
+    }};
+}})()"""
 
 
 def find_browser() -> str:
@@ -146,15 +145,101 @@ def _scroll_js(tag: str, text: str, top_pad: int) -> str:
     }})()"""
 
 
-async def capture_notebook(
-    browser_bin: str,
-    nb_path: Path,
-    out_path: Path,
-    tag: str,
-    text: str,
-    top_pad: int,
-    viewport_height: int,
-) -> None:
+def _terminate_process(proc: subprocess.Popen[bytes]) -> None:
+    if proc.poll() is not None:
+        return
+    proc.terminate()
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=5)
+
+
+async def _capture_spec(
+    ws: websockets.ClientConnection,
+    mid: int,
+    m_port: int,
+    spec: CaptureSpec,
+) -> int:
+    await _cdp(ws, mid, "Page.navigate", {"url": "about:blank"})
+    mid += 1
+    for _ in range(40):
+        blank = await _cdp(
+            ws,
+            mid,
+            "Runtime.evaluate",
+            {
+                "expression": "window.location.href === 'about:blank' && document.readyState === 'complete'",
+                "returnByValue": True,
+            },
+        )
+        mid += 1
+        if blank.get("result", {}).get("value"):
+            break
+        await asyncio.sleep(0.05)
+
+    for method, params in (
+        (
+            "Emulation.setDeviceMetricsOverride",
+            {
+                "width": VIEWPORT_WIDTH,
+                "height": spec.viewport_height,
+                "deviceScaleFactor": DEVICE_SCALE_FACTOR,
+                "mobile": False,
+            },
+        ),
+        ("Page.navigate", {"url": f"http://127.0.0.1:{m_port}/?file={spec.slug}.py"}),
+    ):
+        await _cdp(ws, mid, method, params)
+        mid += 1
+
+    ready_js = _ready_js(spec.slug)
+    last_val = None
+    for _ in range(100):
+        res = await _cdp(
+            ws,
+            mid,
+            "Runtime.evaluate",
+            {"expression": ready_js, "returnByValue": True},
+        )
+        mid += 1
+        last_val = res.get("result", {}).get("value")
+        if (
+            last_val
+            and last_val["slugOk"]
+            and last_val["mplots"] >= 2
+            and last_val["svgs"] >= 2
+            and last_val["tables"] >= 1
+            and last_val["spinning"] == 0
+        ):
+            break
+        await asyncio.sleep(0.25)
+    else:
+        raise RuntimeError(f"Timed out waiting for {spec.slug} to render (last={last_val!r})")
+
+    await asyncio.sleep(0.5)
+    scrolled = await _cdp(
+        ws,
+        mid,
+        "Runtime.evaluate",
+        {"expression": _scroll_js(spec.tag, spec.text, spec.top_pad), "returnByValue": True},
+    )
+    mid += 1
+    if not scrolled.get("result", {}).get("value"):
+        raise RuntimeError(f"Target section {spec.text!r} not found in {spec.slug}.py")
+    await asyncio.sleep(0.5)
+    shot = await _cdp(ws, mid, "Page.captureScreenshot", {"format": "png"})
+    mid += 1
+    out_path = ASSETS_DIR / spec.filename
+    out_path.write_bytes(base64.b64decode(shot["data"]))
+    print(f"Wrote {out_path} ({out_path.stat().st_size:,} bytes)")
+    return mid
+
+
+async def _run() -> None:
+    browser_bin = find_browser()
+    ASSETS_DIR.mkdir(parents=True, exist_ok=True)
     m_port, c_port = _free_port(), _free_port()
     m_proc = subprocess.Popen(  # noqa: S603
         [
@@ -162,7 +247,7 @@ async def capture_notebook(
             "-m",
             "marimo",
             "run",
-            str(nb_path),
+            str(NOTEBOOKS_DIR),
             "--headless",
             "--no-sandbox",
             "--port",
@@ -181,7 +266,7 @@ async def capture_notebook(
             except OSError:
                 await asyncio.sleep(0.2)
         else:
-            raise RuntimeError(f"Marimo server did not start for {nb_path}")
+            raise RuntimeError(f"Marimo server did not start for {NOTEBOOKS_DIR}")
 
         with tempfile.TemporaryDirectory() as profile_dir:
             headless_flag = (
@@ -196,22 +281,29 @@ async def capture_notebook(
                     "--no-first-run",
                     "--no-default-browser-check",
                     "--disable-gpu",
-                    f"--window-size={VIEWPORT_WIDTH},{viewport_height}",
+                    f"--window-size={VIEWPORT_WIDTH},800",
                     "about:blank",
                 ],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
             try:
-                targets: list[dict] = []
+                ws_url = None
                 for _ in range(60):
                     try:
                         targets = json.loads(_http_get(c_port, "/json/list"))
-                        if targets:
+                        ws_url = next(
+                            (t["webSocketDebuggerUrl"] for t in targets if t.get("type") == "page"),
+                            None,
+                        )
+                        if ws_url is not None:
                             break
                     except OSError, json.JSONDecodeError:
-                        await asyncio.sleep(0.1)
-                ws_url = next(t["webSocketDebuggerUrl"] for t in targets if t.get("type") == "page")
+                        pass
+                    await asyncio.sleep(0.1)
+                if ws_url is None:
+                    raise RuntimeError("Chromium CDP page target did not start in time")
+
                 async with websockets.connect(ws_url, max_size=50_000_000) as ws:
                     mid = 1
                     for method, params in (
@@ -224,68 +316,16 @@ async def capture_notebook(
                                 "features": [{"name": "prefers-color-scheme", "value": "light"}],
                             },
                         ),
-                        (
-                            "Emulation.setDeviceMetricsOverride",
-                            {
-                                "width": VIEWPORT_WIDTH,
-                                "height": viewport_height,
-                                "deviceScaleFactor": DEVICE_SCALE_FACTOR,
-                                "mobile": False,
-                            },
-                        ),
-                        ("Page.navigate", {"url": f"http://127.0.0.1:{m_port}/"}),
                     ):
                         await _cdp(ws, mid, method, params)
                         mid += 1
 
-                    for _ in range(100):
-                        res = await _cdp(
-                            ws,
-                            mid,
-                            "Runtime.evaluate",
-                            {"expression": READY_JS, "returnByValue": True},
-                        )
-                        mid += 1
-                        val = res.get("result", {}).get("value")
-                        if (
-                            val
-                            and val["mplots"] >= 2
-                            and val["svgs"] >= 2
-                            and val["tables"] >= 1
-                            and val["spinning"] == 0
-                        ):
-                            break
-                        await asyncio.sleep(0.25)
-
-                    await asyncio.sleep(0.5)
-                    scrolled = await _cdp(
-                        ws,
-                        mid,
-                        "Runtime.evaluate",
-                        {"expression": _scroll_js(tag, text, top_pad), "returnByValue": True},
-                    )
-                    mid += 1
-                    if not scrolled.get("result", {}).get("value"):
-                        raise RuntimeError(f"Target section {text!r} not found in {nb_path.name}")
-                    await asyncio.sleep(0.5)
-                    shot = await _cdp(ws, mid, "Page.captureScreenshot", {"format": "png"})
-                    out_path.write_bytes(base64.b64decode(shot["data"]))
-                    print(f"Wrote {out_path} ({out_path.stat().st_size:,} bytes)")
+                    for spec in CAPTURE_SPECS:
+                        mid = await _capture_spec(ws, mid, m_port, spec)
             finally:
-                c_proc.terminate()
-                c_proc.wait(timeout=5)
+                _terminate_process(c_proc)
     finally:
-        m_proc.terminate()
-        m_proc.wait(timeout=5)
-
-
-async def _run() -> None:
-    browser_bin = find_browser()
-    ASSETS_DIR.mkdir(parents=True, exist_ok=True)
-    for filename, nb_rel, tag, text, top_pad, height in CAPTURE_SPECS:
-        await capture_notebook(
-            browser_bin, ROOT / nb_rel, ASSETS_DIR / filename, tag, text, top_pad, height
-        )
+        _terminate_process(m_proc)
 
 
 def main() -> None:
