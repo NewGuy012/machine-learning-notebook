@@ -264,7 +264,7 @@ def _():
 
 
 @app.cell
-def _(cv_splits, cv_strategy, lc_model):
+def _(cv_splits, cv_strategy):
     _iris = load_iris()
     _k = int(cv_splits.value)
     _strat = cv_strategy.value
@@ -351,6 +351,26 @@ def _(cv_splits, cv_strategy, lc_model):
     _fig.update_yaxes(title_text="Accuracy", range=[0, 1.12], row=1, col=2)
     style_fig(_fig, f"Cross-Validation Anatomy: {_strat} (n_splits={_k})", height=430)
 
+    _stats = mo.hstack(
+        [
+            mo.stat(f"{_scores.mean():.1%}", label="Mean CV Accuracy", bordered=True),
+            mo.stat(f"±{_scores.std():.1%}", label="Fold Std Dev", bordered=True),
+            mo.stat(
+                f"{_scores.min():.1%} – {_scores.max():.1%}", label="Min – Max Fold", bordered=True
+            ),
+        ],
+        widths="equal",
+        gap=0.8,
+    )
+
+    _msg_kind, _msg_md = cv_callout_spec(_strat, _k, float(_scores.mean()))
+    _msg = mo.callout(mo.md(_msg_md), kind=_msg_kind)
+
+    mo.vstack([_stats, mo.ui.plotly(_fig), _msg], gap=0.75)
+
+
+@app.cell
+def _(lc_model):
     _sizes, _tr_mean, _cv_mean, _cv_std = run_learning_curve(lc_model.value)
     _lc_fig = go.Figure()
     _lc_fig.add_trace(
@@ -380,23 +400,7 @@ def _(cv_splits, cv_strategy, lc_model):
     _lc_fig.update_xaxes(title_text="Training Set Size (Samples)")
     _lc_fig.update_yaxes(title_text="Accuracy", range=[0.75, 1.03])
     style_fig(_lc_fig, f"Learning Curve on Breast Cancer ({lc_model.value})", height=370)
-
-    _stats = mo.hstack(
-        [
-            mo.stat(f"{_scores.mean():.1%}", label="Mean CV Accuracy", bordered=True),
-            mo.stat(f"±{_scores.std():.1%}", label="Fold Std Dev", bordered=True),
-            mo.stat(
-                f"{_scores.min():.1%} – {_scores.max():.1%}", label="Min – Max Fold", bordered=True
-            ),
-        ],
-        widths="equal",
-        gap=0.8,
-    )
-
-    _msg_kind, _msg_md = cv_callout_spec(_strat, _k, float(_scores.mean()))
-    _msg = mo.callout(mo.md(_msg_md), kind=_msg_kind)
-
-    mo.vstack([_stats, mo.ui.plotly(_fig), _msg, mo.ui.plotly(_lc_fig)], gap=0.75)
+    mo.ui.plotly(_lc_fig)
 
 
 @app.cell

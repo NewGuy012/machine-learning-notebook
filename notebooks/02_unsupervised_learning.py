@@ -111,6 +111,16 @@ def safe_silhouette(X: np.ndarray, labels: np.ndarray) -> float | None:
 
 
 @app.function
+@functools.lru_cache(maxsize=16)
+def fit_cancer_pca(scale: bool, n_scree: int):
+    cancer = load_breast_cancer()
+    X_in = StandardScaler().fit_transform(cancer.data) if scale else cancer.data
+    pca_full = PCA(n_components=n_scree, random_state=42)
+    X_proj = pca_full.fit_transform(X_in)
+    return cancer, X_in, pca_full, X_proj
+
+
+@app.function
 @functools.lru_cache(maxsize=1)
 def get_digits_subset():
     digits = load_digits()
@@ -265,12 +275,8 @@ def _():
 
 @app.cell
 def _(pca_dim, pca_n_scree, pca_scale):
-    _cancer = load_breast_cancer()
-    _X_in = StandardScaler().fit_transform(_cancer.data) if pca_scale.value else _cancer.data
     _n_scree = int(pca_n_scree.value)
-
-    _pca_full = PCA(n_components=_n_scree, random_state=42)
-    _X_proj = _pca_full.fit_transform(_X_in)
+    _cancer, _X_in, _pca_full, _X_proj = fit_cancer_pca(bool(pca_scale.value), _n_scree)
     _ratios = _pca_full.explained_variance_ratio_
     _cum = np.cumsum(_ratios)
 
@@ -453,7 +459,7 @@ def _():
 
 
 @app.cell
-def _(nmf_n_comp, nmf_sample_idx, tsne_perplexity):
+def _(nmf_n_comp, nmf_sample_idx):
     _k = int(nmf_n_comp.value)
     _idx = int(nmf_sample_idx.value)
     _X_sub, _y_sub = get_digits_subset()
@@ -516,6 +522,11 @@ def _(nmf_n_comp, nmf_sample_idx, tsne_perplexity):
     hide_image_axes(_fig_rec, 3)
     style_fig(_fig_rec, f"Digit Reconstruction Quality with {_k} Components", height=270)
 
+    mo.vstack([mo.ui.plotly(_fig_parts), mo.ui.plotly(_fig_rec)], gap=0.75)
+
+
+@app.cell
+def _(tsne_perplexity):
     _perp = int(tsne_perplexity.value)
     _X_pca2, _X_tsne2, _y_m = fit_tsne_and_pca(_perp)
     _fig_man = make_subplots(
@@ -560,10 +571,7 @@ def _(nmf_n_comp, nmf_sample_idx, tsne_perplexity):
         }
     )
 
-    mo.vstack(
-        [mo.ui.plotly(_fig_parts), mo.ui.plotly(_fig_rec), mo.ui.plotly(_fig_man), _caveat],
-        gap=0.75,
-    )
+    mo.vstack([mo.ui.plotly(_fig_man), _caveat], gap=0.75)
 
 
 @app.cell

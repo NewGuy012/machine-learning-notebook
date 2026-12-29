@@ -116,21 +116,10 @@ def make_credit_tabular():
 
 
 @app.function
-@functools.lru_cache(maxsize=16)
-def fit_tabular_lab(max_depth: int):
+@functools.lru_cache(maxsize=1)
+def fit_tabular_baselines():
     X_tr, X_te, y_tr, y_te = make_credit_tabular()
     cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
-
-    hgb_free = HistGradientBoostingClassifier(
-        max_iter=80, max_depth=max_depth, categorical_features=[3], random_state=42
-    )
-    hgb_mono = HistGradientBoostingClassifier(
-        max_iter=80,
-        max_depth=max_depth,
-        categorical_features=[3],
-        monotonic_cst=[-1, 0, 1, 0],
-        random_state=42,
-    )
     num_pipe = make_pipeline(SimpleImputer(strategy="median"), StandardScaler())
     lr_te = Pipeline(
         [
@@ -157,18 +146,12 @@ def fit_tabular_lab(max_depth: int):
             ("clf", LogisticRegression(max_iter=1000)),
         ]
     )
-
-    results = {}
-    for key, est in [
-        ("hgb_free", hgb_free),
-        ("hgb_mono", hgb_mono),
-        ("lr_te", lr_te),
-        ("lr_ohe", lr_ohe),
-    ]:
+    baselines = {}
+    for key, est in [("lr_te", lr_te), ("lr_ohe", lr_ohe)]:
         cv_acc = float(cross_val_score(est, X_tr, y_tr, cv=cv).mean())
         est.fit(X_tr, y_tr)
         te_acc = float(est.score(X_te, y_te))
-        results[key] = (cv_acc, te_acc, est)
+        baselines[key] = (cv_acc, te_acc, est)
 
     score_grid = np.linspace(480.0, 860.0, 90)
     med_inc = float(np.nanmedian(X_tr[:, 1]))
@@ -180,10 +163,37 @@ def fit_tabular_lab(max_depth: int):
             np.zeros_like(score_grid),
         ]
     )
+    n_te_cols = int(baselines["lr_te"][2].named_steps["pre"].transform(X_te[:1]).shape[1])
+    n_ohe_cols = int(baselines["lr_ohe"][2].named_steps["pre"].transform(X_te[:1]).shape[1])
+    return baselines, score_grid, slice_x, n_te_cols, n_ohe_cols
+
+
+@app.function
+@functools.lru_cache(maxsize=16)
+def fit_tabular_lab(max_depth: int):
+    X_tr, X_te, y_tr, y_te = make_credit_tabular()
+    cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
+    baselines, score_grid, slice_x, n_te_cols, n_ohe_cols = fit_tabular_baselines()
+
+    hgb_free = HistGradientBoostingClassifier(
+        max_iter=80, max_depth=max_depth, categorical_features=[3], random_state=42
+    )
+    hgb_mono = HistGradientBoostingClassifier(
+        max_iter=80,
+        max_depth=max_depth,
+        categorical_features=[3],
+        monotonic_cst=[-1, 0, 1, 0],
+        random_state=42,
+    )
+    results = dict(baselines)
+    for key, est in [("hgb_free", hgb_free), ("hgb_mono", hgb_mono)]:
+        cv_acc = float(cross_val_score(est, X_tr, y_tr, cv=cv).mean())
+        est.fit(X_tr, y_tr)
+        te_acc = float(est.score(X_te, y_te))
+        results[key] = (cv_acc, te_acc, est)
+
     p_free = results["hgb_free"][2].predict_proba(slice_x)[:, 1]
     p_mono = results["hgb_mono"][2].predict_proba(slice_x)[:, 1]
-    n_te_cols = int(results["lr_te"][2].named_steps["pre"].transform(X_te[:1]).shape[1])
-    n_ohe_cols = int(results["lr_ohe"][2].named_steps["pre"].transform(X_te[:1]).shape[1])
     return results, score_grid, p_free, p_mono, n_te_cols, n_ohe_cols
 
 
@@ -215,22 +225,29 @@ def make_interpretability_data():
 
 
 @app.function
-@functools.lru_cache(maxsize=24)
-def fit_interpretability_lab(max_depth: int, eval_split: str):
-    X_tr, X_te, y_tr, y_te, names, is_noise = make_interpretability_data()
+@functools.lru_cache(maxsize=16)
+def fit_interpretability_rf(max_depth: int):
+    X_tr, X_te, y_tr, y_te, _, _ = make_interpretability_data()
     depth_arg = None if max_depth >= 18 else max_depth
     rf = RandomForestClassifier(n_estimators=80, max_depth=depth_arg, random_state=42).fit(
         X_tr, y_tr
     )
-    mdi = rf.feature_importances_
+    return rf, float(rf.score(X_tr, y_tr)), float(rf.score(X_te, y_te)), rf.feature_importances_
+
+
+@app.function
+@functools.lru_cache(maxsize=24)
+def fit_interpretability_lab(max_depth: int, eval_split: str):
+    X_tr, X_te, y_tr, y_te, names, is_noise = make_interpretability_data()
+    rf, tr_acc, te_acc, mdi = fit_interpretability_rf(max_depth)
     X_ev, y_ev = (X_te, y_te) if eval_split.startswith("Held-Out") else (X_tr, y_tr)
     perm = permutation_importance(rf, X_ev, y_ev, n_repeats=15, random_state=42)
     return (
         rf,
         names,
         is_noise,
-        float(rf.score(X_tr, y_tr)),
-        float(rf.score(X_te, y_te)),
+        tr_acc,
+        te_acc,
         mdi,
         perm.importances_mean,
         perm.importances_std,
@@ -241,7 +258,7 @@ def fit_interpretability_lab(max_depth: int, eval_split: str):
 @functools.lru_cache(maxsize=32)
 def compute_pdp_ice(max_depth: int, feature_name: str):
     _, X_te, _, _, names, _ = make_interpretability_data()
-    rf, *_ = fit_interpretability_lab(max_depth, "Held-Out Test (Correct)")
+    rf, *_ = fit_interpretability_rf(max_depth)
     feat_idx = names.index(feature_name)
     pd_res = partial_dependence(rf, X_te, features=[feat_idx], kind="both", grid_resolution=25)
     return pd_res["grid_values"][0], pd_res["average"][0], pd_res["individual"][0][:35]
@@ -364,18 +381,33 @@ def run_timeseries_lab(est_name: str, gap: int):
 
 
 @app.function
-@functools.lru_cache(maxsize=16)
-def run_search_budget_lab(n_iter: int, halving_factor: int):
+@functools.lru_cache(maxsize=1)
+def get_search_cancer_split():
     cancer = load_breast_cancer()
-    X_tr, X_te, y_tr, y_te = train_test_split(
+    return train_test_split(
         cancer.data, cancer.target, stratify=cancer.target, test_size=0.25, random_state=42
     )
+
+
+@app.function
+@functools.lru_cache(maxsize=1)
+def run_svc_grid_budget():
+    X_tr, X_te, y_tr, y_te = get_search_cancer_split()
     pipe = make_pipeline(StandardScaler(), SVC(kernel="rbf"))
     c_grid = np.logspace(-2, 2, 6)
     g_grid = np.logspace(-4, 0, 6)
     cv_folds = 3
-
     gs = GridSearchCV(pipe, {"svc__C": c_grid, "svc__gamma": g_grid}, cv=cv_folds).fit(X_tr, y_tr)
+    grid_row_fits = len(gs.cv_results_["params"]) * len(X_tr) * cv_folds
+    return float(gs.score(X_te, y_te)), grid_row_fits
+
+
+@app.function
+@functools.lru_cache(maxsize=12)
+def run_svc_random_budget(n_iter: int):
+    X_tr, X_te, y_tr, y_te = get_search_cancer_split()
+    pipe = make_pipeline(StandardScaler(), SVC(kernel="rbf"))
+    cv_folds = 3
     rs = RandomizedSearchCV(
         pipe,
         {"svc__C": loguniform(1e-2, 1e2), "svc__gamma": loguniform(1e-4, 1.0)},
@@ -383,6 +415,19 @@ def run_search_budget_lab(n_iter: int, halving_factor: int):
         cv=cv_folds,
         random_state=42,
     ).fit(X_tr, y_tr)
+    rand_row_fits = len(rs.cv_results_["params"]) * len(X_tr) * cv_folds
+    rand_pts = [(float(p["svc__C"]), float(p["svc__gamma"])) for p in rs.cv_results_["params"]]
+    return float(rs.score(X_te, y_te)), rand_row_fits, rand_pts
+
+
+@app.function
+@functools.lru_cache(maxsize=4)
+def run_svc_halving_budget(halving_factor: int):
+    X_tr, X_te, y_tr, y_te = get_search_cancer_split()
+    pipe = make_pipeline(StandardScaler(), SVC(kernel="rbf"))
+    c_grid = np.logspace(-2, 2, 6)
+    g_grid = np.logspace(-4, 0, 6)
+    cv_folds = 3
     hs = HalvingGridSearchCV(
         pipe,
         {"svc__C": c_grid, "svc__gamma": g_grid},
@@ -391,32 +436,43 @@ def run_search_budget_lab(n_iter: int, halving_factor: int):
         cv=cv_folds,
         random_state=42,
     ).fit(X_tr, y_tr)
-
-    n_train = len(X_tr)
-    grid_row_fits = len(gs.cv_results_["params"]) * n_train * cv_folds
-    rand_row_fits = len(rs.cv_results_["params"]) * n_train * cv_folds
     halv_row_fits = sum(
         int(nc) * int(nr) * cv_folds
         for nc, nr in zip(hs.n_candidates_, hs.n_resources_, strict=True)
     )
-
     max_round: dict[tuple[float, float], int] = {}
     for rnd, p in zip(hs.cv_results_["iter"], hs.cv_results_["params"], strict=True):
         key = (float(p["svc__C"]), float(p["svc__gamma"]))
         max_round[key] = max(max_round.get(key, -1), int(rnd))
+    return (
+        float(hs.score(X_te, y_te)),
+        halv_row_fits,
+        int(hs.n_iterations_),
+        [int(c) for c in hs.n_candidates_],
+        [int(r) for r in hs.n_resources_],
+        (float(hs.best_params_["svc__C"]), float(hs.best_params_["svc__gamma"])),
+        max_round,
+    )
 
-    rand_pts = [(float(p["svc__C"]), float(p["svc__gamma"])) for p in rs.cv_results_["params"]]
+
+@app.function
+def run_search_budget_lab(n_iter: int, halving_factor: int):
+    grid_test, grid_budget = run_svc_grid_budget()
+    rand_test, rand_budget, rand_pts = run_svc_random_budget(n_iter)
+    halv_test, halv_budget, halv_rounds, halv_candidates, halv_resources, halv_best, max_round = (
+        run_svc_halving_budget(halving_factor)
+    )
     return {
-        "grid_test": float(gs.score(X_te, y_te)),
-        "rand_test": float(rs.score(X_te, y_te)),
-        "halv_test": float(hs.score(X_te, y_te)),
-        "grid_budget": grid_row_fits,
-        "rand_budget": rand_row_fits,
-        "halv_budget": halv_row_fits,
-        "halv_rounds": int(hs.n_iterations_),
-        "halv_candidates": [int(c) for c in hs.n_candidates_],
-        "halv_resources": [int(r) for r in hs.n_resources_],
-        "halv_best": (float(hs.best_params_["svc__C"]), float(hs.best_params_["svc__gamma"])),
+        "grid_test": grid_test,
+        "rand_test": rand_test,
+        "halv_test": halv_test,
+        "grid_budget": grid_budget,
+        "rand_budget": rand_budget,
+        "halv_budget": halv_budget,
+        "halv_rounds": halv_rounds,
+        "halv_candidates": halv_candidates,
+        "halv_resources": halv_resources,
+        "halv_best": halv_best,
         "max_round": max_round,
         "rand_pts": rand_pts,
     }
@@ -633,12 +689,11 @@ def _():
 
 
 @app.cell
-def _(interp_depth, interp_feat, interp_split):
+def _(interp_depth, interp_split):
     _depth = int(interp_depth.value)
     _, _names, _is_noise, _tr_acc, _te_acc, _mdi, _p_mean, _p_std = fit_interpretability_lab(
         _depth, interp_split.value
     )
-    _grid_vals, _pdp_avg, _ice_curves = compute_pdp_ice(_depth, interp_feat.value)
 
     _mdi_order = np.argsort(_mdi)
     _perm_order = np.argsort(_p_mean)
@@ -698,35 +753,6 @@ def _(interp_depth, interp_feat, interp_split):
         _fig_imp, "Feature Importance Audit: Gini MDI Trap vs. Permutation Importance", height=390
     )
 
-    _fig_pdp = go.Figure()
-    for _idx_ice, _curve in enumerate(_ice_curves):
-        _fig_pdp.add_trace(
-            go.Scatter(
-                x=_grid_vals,
-                y=_curve,
-                mode="lines",
-                line={"color": "rgba(37, 99, 235, 0.16)", "width": 1.2},
-                name="Individual Samples (ICE)" if _idx_ice == 0 else None,
-                showlegend=(_idx_ice == 0),
-                hoverinfo="skip",
-            )
-        )
-    _fig_pdp.add_trace(
-        go.Scatter(
-            x=_grid_vals,
-            y=_pdp_avg,
-            mode="lines+markers",
-            name="Average Effect (PDP)",
-            line={"color": "#EA580C", "width": 3.5},
-            marker={"size": 5},
-        )
-    )
-    _fig_pdp.update_xaxes(title_text=interp_feat.value)
-    _fig_pdp.update_yaxes(title_text="Predicted P(y=1)", range=[0.0, 1.02])
-    style_fig(
-        _fig_pdp, f"Partial Dependence (PDP) & ICE Curves for '{interp_feat.value}'", height=360
-    )
-
     _id_idx = _names.index("noise_random_id")
     _stats = mo.hstack(
         [
@@ -766,7 +792,41 @@ def _(interp_depth, interp_feat, interp_split):
             ),
             kind="success",
         )
-    mo.vstack([_stats, mo.ui.plotly(_fig_imp), _callout, mo.ui.plotly(_fig_pdp)], gap=0.75)
+    mo.vstack([_stats, mo.ui.plotly(_fig_imp), _callout], gap=0.75)
+
+
+@app.cell
+def _(interp_depth, interp_feat):
+    _grid_vals, _pdp_avg, _ice_curves = compute_pdp_ice(int(interp_depth.value), interp_feat.value)
+    _fig_pdp = go.Figure()
+    for _idx_ice, _curve in enumerate(_ice_curves):
+        _fig_pdp.add_trace(
+            go.Scatter(
+                x=_grid_vals,
+                y=_curve,
+                mode="lines",
+                line={"color": "rgba(37, 99, 235, 0.16)", "width": 1.2},
+                name="Individual Samples (ICE)" if _idx_ice == 0 else None,
+                showlegend=(_idx_ice == 0),
+                hoverinfo="skip",
+            )
+        )
+    _fig_pdp.add_trace(
+        go.Scatter(
+            x=_grid_vals,
+            y=_pdp_avg,
+            mode="lines+markers",
+            name="Average Effect (PDP)",
+            line={"color": "#EA580C", "width": 3.5},
+            marker={"size": 5},
+        )
+    )
+    _fig_pdp.update_xaxes(title_text=interp_feat.value)
+    _fig_pdp.update_yaxes(title_text="Predicted P(y=1)", range=[0.0, 1.02])
+    style_fig(
+        _fig_pdp, f"Partial Dependence (PDP) & ICE Curves for '{interp_feat.value}'", height=360
+    )
+    mo.ui.plotly(_fig_pdp)
 
 
 @app.cell
@@ -967,33 +1027,22 @@ def _():
     ts_gap = mo.ui.slider(
         start=0, stop=12, step=2, value=0, show_value=True, label="TimeSeriesSplit Gap (Embargo)"
     )
-    search_n_iter = mo.ui.slider(
-        start=6, stop=24, step=2, value=12, show_value=True, label="RandomizedSearch n_iter"
-    )
-    search_factor = mo.ui.radio(
-        options={"2": 2, "3": 3}, value="2", inline=True, label="HalvingGrid factor"
-    )
     mo.callout(
         mo.vstack(
             [
                 mo.md(
-                    "**Temporal Split & Search Efficiency Controls** — Compare tree extrapolation vs. linear trend and successive-halving compute savings"
+                    "**4a · Chronological Validation (`TimeSeriesSplit`)** — Compare tree extrapolation vs. linear trend and inspect the embargo gap"
                 ),
-                mo.hstack(
-                    [ts_model, ts_gap, search_n_iter, search_factor],
-                    justify="start",
-                    wrap=True,
-                    gap=1.0,
-                ),
+                mo.hstack([ts_model, ts_gap], justify="start", wrap=True, gap=1.2),
             ]
         ),
         kind="info",
     )
-    return search_factor, search_n_iter, ts_gap, ts_model
+    return ts_gap, ts_model
 
 
 @app.cell
-def _(search_factor, search_n_iter, ts_gap, ts_model):
+def _(ts_gap, ts_model):
     _gap = int(ts_gap.value)
     _kf_r2, _ts_r2, _fut_r2, _split_mat = run_timeseries_lab(ts_model.value, _gap)
 
@@ -1056,6 +1105,39 @@ def _(search_factor, search_n_iter, ts_gap, ts_model):
         _fig_ts, "Chronological Validation: Preventing Future Lookahead in Time Series", height=380
     )
 
+    _ts_note = mo.callout(
+        mo.md(
+            "**Trend Extrapolation Takeaway:** On trending time series, `RandomForestRegressor` cannot extrapolate beyond training target bounds—`TimeSeriesSplit` catches this immediately while random `KFold` hides it at `R² ≈ +0.96`! Switch to `Ridge (Linear)` to compare trend extrapolation."
+        ),
+        kind="warn" if ts_model.value.startswith("RandomForest") else "success",
+    )
+    mo.vstack([mo.ui.plotly(_fig_ts), _ts_note], gap=0.75)
+
+
+@app.cell
+def _():
+    search_n_iter = mo.ui.slider(
+        start=6, stop=24, step=2, value=12, show_value=True, label="RandomizedSearch n_iter"
+    )
+    search_factor = mo.ui.radio(
+        options={"2": 2, "3": 3}, value="2", inline=True, label="HalvingGrid factor"
+    )
+    mo.callout(
+        mo.vstack(
+            [
+                mo.md(
+                    "**4b · Hyperparameter Search Efficiency** — Compare exhaustive grid search against log-uniform random draws and successive halving"
+                ),
+                mo.hstack([search_n_iter, search_factor], justify="start", wrap=True, gap=1.2),
+            ]
+        ),
+        kind="info",
+    )
+    return search_factor, search_n_iter
+
+
+@app.cell
+def _(search_factor, search_n_iter):
     _sr = run_search_budget_lab(int(search_n_iter.value), int(search_factor.value))
     _round_colors = ["#94A3B8", "#3B82F6", "#059669", "#7C3AED"]
     _fig_sr = make_subplots(
@@ -1150,13 +1232,13 @@ def _(search_factor, search_n_iter, ts_gap, ts_model):
         height=400,
     )
 
-    _ts_note = mo.callout(
+    _sr_note = mo.callout(
         mo.md(
-            "**Two Takeaways:** (1) On trending time series, `RandomForestRegressor` cannot extrapolate beyond training target bounds—`TimeSeriesSplit` catches this immediately while random `KFold` hides it at `R² ≈ +0.96`! Switch to `Ridge (Linear)` to compare trend extrapolation. (2) Both `RandomizedSearchCV` and `HalvingGridSearchCV` match full `GridSearchCV` test accuracy using a fraction of the training-row evaluations."
+            "**Search Efficiency Takeaway:** Both `RandomizedSearchCV` and `HalvingGridSearchCV` match full `GridSearchCV` test accuracy using a fraction of the training-row evaluations."
         ),
-        kind="warn" if ts_model.value.startswith("RandomForest") else "success",
+        kind="success",
     )
-    mo.vstack([mo.ui.plotly(_fig_ts), _ts_note, mo.ui.plotly(_fig_sr)], gap=0.75)
+    mo.vstack([mo.ui.plotly(_fig_sr), _sr_note], gap=0.75)
 
 
 @app.cell

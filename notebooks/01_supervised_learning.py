@@ -338,6 +338,7 @@ def fit_showdown_mlp(dataset: str, hidden: tuple[int, ...], activation: str):
 
 
 @app.function
+@functools.lru_cache(maxsize=16)
 def fit_svm_2d(
     dataset: str,
     scaler_name: str,
@@ -1050,7 +1051,12 @@ def _(gbdt_lr, tree_dataset, tree_depth, tree_n_est):
         f"Tree vs. Bagging vs. Boosting (max_depth={_depth}, n_estimators={_n_est})",
         height=420,
     )
+    mo.ui.plotly(_fig)
 
+
+@app.cell
+def _(tree_depth):
+    _depth = int(tree_depth.value)
     _, _, _, _depths, _dt_te, _rf_te = bc_depth_sweep()
     _imp_vals, _imp_names = bc_rf_importances(_depth)
 
@@ -1102,7 +1108,7 @@ def _(gbdt_lr, tree_dataset, tree_depth, tree_n_est):
         kind="info",
     )
 
-    mo.vstack([mo.ui.plotly(_fig), mo.ui.plotly(_fig2), _modern_tree_note], gap=0.75)
+    mo.vstack([mo.ui.plotly(_fig2), _modern_tree_note], gap=0.75)
 
 
 @app.cell

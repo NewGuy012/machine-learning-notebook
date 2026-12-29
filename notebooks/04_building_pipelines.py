@@ -43,11 +43,13 @@ with app.setup:
 
 @app.function
 def style_fig(fig, title: str, height: int = 420):
+    sub_anns = [a for a in fig.layout.annotations if a.y == 1.0 and a.yanchor == "bottom"]
+    top = 92 if any("<br>" in (a.text or "") for a in sub_anns) else (76 if sub_anns else 60)
     fig.update_layout(
         template="plotly_white",
         title={"text": title, "font": {"size": 15}},
         height=height,
-        margin={"l": 55, "r": 25, "t": 60, "b": 50},
+        margin={"l": 55, "r": 25, "t": top, "b": 50},
         paper_bgcolor="white",
         plot_bgcolor="#F8FAFC",
         font={"color": "#0F172A"},
@@ -103,6 +105,21 @@ def build_lab1_steps(scaler_name: str, reducer_name: str, estimator_name: str):
 def get_cancer_split():
     cancer = load_breast_cancer()
     return train_test_split(cancer.data, cancer.target, random_state=0)
+
+
+@app.function
+@functools.lru_cache(maxsize=24)
+def run_lab1_pipeline(scaler_name: str, reducer_name: str, estimator_name: str):
+    X_tr, X_te, y_tr, y_te = get_cancer_split()
+    steps, short_args = build_lab1_steps(scaler_name, reducer_name, estimator_name)
+    pipe = Pipeline(steps)
+    auto_names = [s[0] for s in make_pipeline(*(est for _, est in steps)).steps]
+    t0 = time.perf_counter()
+    cv_scores = cross_val_score(pipe, X_tr, y_tr, cv=5)
+    pipe.fit(X_tr, y_tr)
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    test_acc = float(pipe.score(X_te, y_te))
+    return pipe, steps, short_args, auto_names, float(cv_scores.mean()), test_acc, elapsed_ms
 
 
 @app.function
@@ -225,6 +242,49 @@ def make_renewal_dataset():
     return X, y, col_names, preview_rows
 
 
+@app.function
+@functools.lru_cache(maxsize=4)
+def run_ct_pipeline(model_name: str):
+    X, y, col_names, preview_rows = make_renewal_dataset()
+    X_tr, X_te, y_tr, y_te = train_test_split(X, y, stratify=y, test_size=0.25, random_state=42)
+    preproc = ColumnTransformer(
+        transformers=[
+            (
+                "numeric",
+                Pipeline(
+                    [("impute", SimpleImputer(strategy="median")), ("scale", StandardScaler())]
+                ),
+                [0, 1, 2],
+            ),
+            (
+                "categorical",
+                Pipeline(
+                    [
+                        ("impute", SimpleImputer(strategy="most_frequent")),
+                        ("onehot", OneHotEncoder(handle_unknown="ignore", sparse_output=False)),
+                    ]
+                ),
+                [3, 4, 5],
+            ),
+        ]
+    )
+    clfs = {
+        "LogisticRegression": LogisticRegression(max_iter=1000),
+        "RandomForestClassifier": RandomForestClassifier(
+            n_estimators=80, max_depth=6, random_state=42
+        ),
+        "GradientBoostingClassifier": GradientBoostingClassifier(
+            n_estimators=80, max_depth=3, random_state=42
+        ),
+    }
+    full_pipe = Pipeline([("preprocess", preproc), ("model", clfs[model_name])])
+    cv = cross_val_score(full_pipe, X_tr, y_tr, cv=5)
+    full_pipe.fit(X_tr, y_tr)
+    te_acc = float(full_pipe.score(X_te, y_te))
+    feat_names = list(full_pipe.named_steps["preprocess"].get_feature_names_out(col_names))
+    return full_pipe, X.shape[1], preview_rows, float(cv.mean()), te_acc, feat_names
+
+
 @app.cell
 def _():
     mo.md("""
@@ -289,19 +349,9 @@ def _():
 
 @app.cell
 def _(pipe_estimator, pipe_reducer, pipe_scaler):
-    _X_tr, _X_te, _y_tr, _y_te = get_cancer_split()
-
-    _steps, _short_args = build_lab1_steps(
+    _pipe, _steps, _short_args, _auto_names, _cv_mean, _test_acc, _elapsed_ms = run_lab1_pipeline(
         pipe_scaler.value, pipe_reducer.value, pipe_estimator.value
     )
-    _pipe = Pipeline(_steps)
-    _auto_names = [s[0] for s in make_pipeline(*(est for _, est in _steps)).steps]
-
-    _t0 = time.perf_counter()
-    _cv_scores = cross_val_score(_pipe, _X_tr, _y_tr, cv=5)
-    _pipe.fit(_X_tr, _y_tr)
-    _elapsed_ms = (time.perf_counter() - _t0) * 1000.0
-    _test_acc = float(_pipe.score(_X_te, _y_te))
 
     _explicit_lines = ",\n    ".join(
         f'("{n}", {arg})' for (n, _), arg in zip(_steps, _short_args, strict=True)
@@ -323,7 +373,7 @@ def _(pipe_estimator, pipe_reducer, pipe_scaler):
 
     _stats = mo.hstack(
         [
-            mo.stat(f"{_cv_scores.mean():.1%}", label="5-Fold CV Accuracy", bordered=True),
+            mo.stat(f"{_cv_mean:.1%}", label="5-Fold CV Accuracy", bordered=True),
             mo.stat(f"{_test_acc:.1%}", label="Held-Out Test Accuracy", bordered=True),
             mo.stat(f"{_elapsed_ms:.1f} ms", label="CV + Fit Time", bordered=True),
             mo.stat(str(len(_steps)), label="Pipeline Steps", bordered=True),
@@ -583,6 +633,32 @@ def _(gs_folds, gs_scaler):
         height=430,
     )
 
+    _stats = mo.hstack(
+        [
+            mo.stat(f"{_grid.best_score_:.2%}", label="Best SVC CV Score", bordered=True),
+            mo.stat(f"{_test_acc:.2%}", label="SVC Test Score", bordered=True),
+            mo.stat(
+                f"C={_grid.best_params_['svc__C']}, γ={_grid.best_params_['svc__gamma']}",
+                label="Best SVC Params",
+                bordered=True,
+            ),
+        ],
+        widths="equal",
+        gap=0.7,
+    )
+
+    _syntax_tip = mo.callout(
+        mo.md(
+            "Notice the double-underscore convention: `param_grid = {'svc__C': [...], 'svc__gamma': [...]}` tells `GridSearchCV` to route `C` and `gamma` to the step named `'svc'` inside `Pipeline`."
+        ),
+        kind="info",
+    )
+
+    mo.vstack([_stats, mo.ui.plotly(_fig_hm), _syntax_tip], gap=0.75)
+
+
+@app.cell
+def _(gs_folds):
     _mm_grid, _mm_test = run_multimodel_grid(int(gs_folds.value))
     _cv_res = _mm_grid.cv_results_
     _top10 = sorted(
@@ -610,29 +686,23 @@ def _(gs_folds, gs_scaler):
     _fig_mm.update_xaxes(title_text="Mean Cross-Validation Accuracy", range=[0.88, 1.03])
     style_fig(_fig_mm, "Top 10 Configurations from Multi-Model Pipeline GridSearchCV", height=420)
 
-    _stats = mo.hstack(
+    _mm_stats = mo.hstack(
         [
-            mo.stat(f"{_grid.best_score_:.2%}", label="Best SVC CV Score", bordered=True),
-            mo.stat(f"{_test_acc:.2%}", label="SVC Test Score", bordered=True),
             mo.stat(
-                f"C={_grid.best_params_['svc__C']}, γ={_grid.best_params_['svc__gamma']}",
-                label="Best SVC Params",
+                f"{_mm_grid.best_score_:.2%}", label="Best Multi-Model CV Score", bordered=True
+            ),
+            mo.stat(
+                f"{_mm_test:.2%}",
+                label="Best Multi-Model Test Score",
+                caption=format_pipeline_config(_mm_grid.best_params_),
                 bordered=True,
             ),
-            mo.stat(f"{_mm_test:.2%}", label="Best Multi-Model Test Score", bordered=True),
         ],
         widths="equal",
         gap=0.7,
     )
 
-    _syntax_tip = mo.callout(
-        mo.md(
-            "Notice the double-underscore convention: `param_grid = {'svc__C': [...], 'svc__gamma': [...]}` tells `GridSearchCV` to route `C` and `gamma` to the step named `'svc'` inside `Pipeline`."
-        ),
-        kind="info",
-    )
-
-    mo.vstack([_stats, mo.ui.plotly(_fig_hm), _syntax_tip, mo.ui.plotly(_fig_mm)], gap=0.75)
+    mo.vstack([_mm_stats, mo.ui.plotly(_fig_mm)], gap=0.75)
 
 
 @app.cell
@@ -662,48 +732,9 @@ def _():
 
 @app.cell
 def _(ct_model):
-    _X, _y, _col_names, _preview_rows = make_renewal_dataset()
-    _X_tr, _X_te, _y_tr, _y_te = train_test_split(
-        _X, _y, stratify=_y, test_size=0.25, random_state=42
+    _full_pipe, _n_raw, _preview_rows, _cv_mean, _te_acc, _feat_names = run_ct_pipeline(
+        ct_model.value
     )
-
-    _preproc = ColumnTransformer(
-        transformers=[
-            (
-                "numeric",
-                Pipeline(
-                    [("impute", SimpleImputer(strategy="median")), ("scale", StandardScaler())]
-                ),
-                [0, 1, 2],
-            ),
-            (
-                "categorical",
-                Pipeline(
-                    [
-                        ("impute", SimpleImputer(strategy="most_frequent")),
-                        ("onehot", OneHotEncoder(handle_unknown="ignore", sparse_output=False)),
-                    ]
-                ),
-                [3, 4, 5],
-            ),
-        ]
-    )
-
-    _clfs = {
-        "LogisticRegression": LogisticRegression(max_iter=1000),
-        "RandomForestClassifier": RandomForestClassifier(
-            n_estimators=80, max_depth=6, random_state=42
-        ),
-        "GradientBoostingClassifier": GradientBoostingClassifier(
-            n_estimators=80, max_depth=3, random_state=42
-        ),
-    }
-    _full_pipe = Pipeline([("preprocess", _preproc), ("model", _clfs[ct_model.value])])
-    _cv = cross_val_score(_full_pipe, _X_tr, _y_tr, cv=5)
-    _full_pipe.fit(_X_tr, _y_tr)
-    _te_acc = float(_full_pipe.score(_X_te, _y_te))
-
-    _feat_names = list(_full_pipe.named_steps["preprocess"].get_feature_names_out(_col_names))
     _est = _full_pipe.named_steps["model"]
     if hasattr(_est, "coef_"):
         _imp = _est.coef_[0]
@@ -726,10 +757,10 @@ def _(ct_model):
 
     _stats = mo.hstack(
         [
-            mo.stat(f"{_cv.mean():.1%}", label="5-Fold CV Accuracy", bordered=True),
+            mo.stat(f"{_cv_mean:.1%}", label="5-Fold CV Accuracy", bordered=True),
             mo.stat(f"{_te_acc:.1%}", label="Test Accuracy", bordered=True),
             mo.stat(
-                f"{_X.shape[1]} raw → {len(_feat_names)} encoded",
+                f"{_n_raw} raw → {len(_feat_names)} encoded",
                 label="Feature Expansion",
                 bordered=True,
             ),
