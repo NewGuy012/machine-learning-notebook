@@ -1,5 +1,5 @@
 [project]
-name = "machine-learning-demo"
+name = "machine-learning-notebook"
 version = "0.2.0"
 description = "Interactive, visual machine learning demos built with Marimo, scikit-learn, and Plotly."
 readme = "README.md"
@@ -16,6 +16,7 @@ dependencies = [
 [dependency-groups]
 dev = [
     "ruff>=0.17.7",
+    "websockets>=17.0",
 ]
 
 [tool.ruff]
